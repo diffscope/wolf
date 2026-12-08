@@ -734,13 +734,18 @@ namespace wolf::chain {
                     return;
                 }
                 const auto result = response.take();
-                if (result->words.size() != run.size()) {
+                const auto available = result->words.size();
+                // A backend that was stopped returns the words it finished, and its task state says
+                // so. The finished part is therefore kept instead of being discarded with the
+                // batch; a short answer without a stop breaks the interface and fails the run.
+                const bool stopped = backend->state() == srt::ITask::Canceled;
+                if (available > run.size() || (available < run.size() && !stopped)) {
                     for (const auto index : run) {
                         words[index].error = G2pApi::Error::ModelInferenceFailed;
                     }
                     return;
                 }
-                for (std::size_t i = 0; i < run.size(); ++i) {
+                for (std::size_t i = 0; i < available; ++i) {
                     auto &word = words[run[i]];
                     const auto &produced = result->words[i];
                     // Word-level errors of the backend are passed through unchanged. The chain
@@ -755,6 +760,9 @@ namespace wolf::chain {
                     // enforces that invariant here instead of relying on every backend.
                     word.candidates = leadWith(produced.pronunciation, produced.candidates);
                     word.hitSource = G2pApi::HitSource::Model;
+                }
+                for (std::size_t i = available; i < run.size(); ++i) {
+                    words[run[i]].error = G2pApi::Error::ModelInferenceFailed;
                 }
             }
 

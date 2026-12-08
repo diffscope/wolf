@@ -94,21 +94,9 @@ namespace wolf::multig2p {
                 auto result = std::make_unique<G2pApi::Result>();
                 result->words.resize(input.lyrics.size());
 
-                // No driver is available in this process. The contract defines a word-level error
-                // for this case, which allows a chain to fall back instead of the whole language
-                // failing to load.
-                if (!m_decoder) {
-                    for (auto &word : result->words) {
-                        word.error = G2pApi::Error::DriverUnavailable;
-                    }
-                    return result;
-                }
-                if (input.lyrics.empty()) {
-                    return result;
-                }
-
                 // The input ordering of the contract applies first, so a word that the contract
-                // settles is neither encoded nor counted against the decode budget.
+                // settles is neither encoded nor counted against the decode budget, and it is
+                // answered the same way whatever this process can load.
                 std::vector<LyricVerdict> verdicts;
                 verdicts.reserve(input.lyrics.size());
                 std::vector<std::string> convertible;
@@ -124,6 +112,16 @@ namespace wolf::multig2p {
                         convertible.push_back(input.lyrics[i]);
                         positions.push_back(i);
                     }
+                }
+
+                // No driver is available in this process. The contract defines a word-level error
+                // for this case, which allows a chain to fall back instead of the whole language
+                // failing to load. Only the words that would have been decoded carry it.
+                if (!m_decoder) {
+                    for (const auto position : positions) {
+                        result->words[position].error = G2pApi::Error::DriverUnavailable;
+                    }
+                    return result;
                 }
                 if (convertible.empty()) {
                     return result;
