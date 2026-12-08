@@ -85,8 +85,19 @@ namespace wolf {
                                       position + " " + key + " must be a non-empty string");
                 }
                 if (key == "language") {
+                    if (!isLanguageHandle(item.toString())) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          position +
+                                              " has a language that is not three lower case "
+                                              "letters: " +
+                                              item.toString());
+                    }
                     entry.pair.language = item.toString();
                 } else if (key == "scheme") {
+                    if (!isSchemeName(item.toString())) {
+                        return srt::Error(srt::Error::InvalidFormat,
+                                          position + " has a malformed scheme: " + item.toString());
+                    }
                     entry.pair.scheme = item.toString();
                 } else if (key == "ref") {
                     entry.ref = item.toString();

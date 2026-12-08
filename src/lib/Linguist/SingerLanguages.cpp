@@ -85,6 +85,41 @@ namespace wolf {
             return {};
         }
 
+        // The invariants that every reader owes its caller. The expanded manifest is validated
+        // while it is read, and the typed exports arrive from a provider, so both paths end here
+        // instead of carrying a copy of the rules.
+        srt::Expected<void> validate(const SingerLanguages &result) {
+            for (const auto &entry : result.entries) {
+                if (entry.language.empty() || entry.role.empty()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "singer languages must map language handles to import roles");
+                }
+            }
+            if (!result.defaultLanguage.empty()) {
+                const auto known = std::any_of(result.entries.begin(), result.entries.end(),
+                                               [&](const SingerLanguage &entry) {
+                                                   return entry.language == result.defaultLanguage;
+                                               });
+                if (!known) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "singer defaultLanguage is not a key of languages: " +
+                                          result.defaultLanguage);
+                }
+            } else if (!result.entries.empty()) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "a singer that declares languages must declare defaultLanguage");
+            }
+            std::set<std::string> markers;
+            for (const auto &marker : result.reservedPhonemes) {
+                if (marker.empty() || !markers.insert(marker).second) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "singer reservedPhonemes must contain distinct non-empty "
+                                      "strings");
+                }
+            }
+            return {};
+        }
+
     }
 
     srt::Expected<SingerLanguages> SingerLanguages::read(const srt::ContribSpec &singer) {
@@ -105,6 +140,9 @@ namespace wolf {
             }
             result.defaultLanguage = typed->defaultLanguage;
             result.reservedPhonemes = typed->reservedPhonemes;
+            if (auto valid = validate(result); !valid) {
+                return valid.takeError();
+            }
             return result;
         }
 
@@ -122,6 +160,9 @@ namespace wolf {
         }
         if (auto read = readReservedPhonemes(exports, result); !read) {
             return read.takeError();
+        }
+        if (auto valid = validate(result); !valid) {
+            return valid.takeError();
         }
         return result;
     }

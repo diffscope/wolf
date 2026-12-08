@@ -162,8 +162,34 @@ namespace wolf::multig2p {
             if (!file) {
                 return file.takeError();
             }
-            auto entry = ModelFile{name, directory / pathFromManifest(file.take())};
-            if (!std::filesystem::is_regular_file(entry.path)) {
+            // The entry must name a file below the bundle directory: an absolute path or a path
+            // that climbs out of it would load a model from anywhere on the host.
+            const auto relative = pathFromManifest(file.take());
+            bool escapes = relative.is_absolute();
+            for (const auto &part : relative) {
+                if (part == "..") {
+                    escapes = true;
+                    break;
+                }
+            }
+            if (escapes) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  std::string("the bundle's ") + name +
+                                      " model must name a file inside the bundle directory");
+            }
+            auto entry = ModelFile{name, directory / relative};
+            std::error_code status;
+            const bool regular = std::filesystem::is_regular_file(entry.path, status);
+            // Unlike exists(), this overload reports a missing file as an error, and only the
+            // remaining errors are host faults.
+            const bool missing = status == std::errc::no_such_file_or_directory;
+            if (status && !missing) {
+                return srt::Error(srt::Error::FileNotOpen,
+                                  std::string("the bundle's ") + name +
+                                      " model cannot be examined: " +
+                                      stdc::path::to_utf8(entry.path));
+            }
+            if (!regular) {
                 return srt::Error(srt::Error::FileNotFound,
                                   std::string("the bundle's ") + name +
                                       " model is missing: " + stdc::path::to_utf8(entry.path));
