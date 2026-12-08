@@ -63,6 +63,11 @@ namespace wolf {
                     blake3_hasher_update(&hasher, buffer.data(), read);
                 }
             }
+            // A read that fails partway leaves eof unset. The digest would then describe a prefix
+            // of the file while the cache treats it as the content of the whole.
+            if (!file.eof()) {
+                return unreadable(path, "failed to read a resource for hashing");
+            }
             Digest digest{};
             blake3_hasher_finalize(&hasher, digest.data(), digest.size());
             return digest;
@@ -128,6 +133,12 @@ namespace wolf {
                 return computed.takeError();
             }
             digest = computed.take();
+            // The digest is remembered with the size and timestamp it was computed for, so that a
+            // later acquire of this path does not have to read the file again. It is written here
+            // rather than only when a parse settles, because the content may already be cached
+            // under another path, and this call would then return without settling.
+            std::unique_lock lock(_impl->mutex);
+            _impl->stamps[resolved] = {stat->first, stat->second, digest};
         }
 
         const auto key = std::make_tuple(digest, std::string(kind), std::string(parserGeneration));
