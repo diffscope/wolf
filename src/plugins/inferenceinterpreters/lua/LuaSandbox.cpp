@@ -424,14 +424,11 @@ namespace wolf::lua {
     }
 
     srt::Expected<std::string> readScript(const std::filesystem::path &path) {
-        std::ifstream file;
-        if (auto opened = openForReading(file, path, "script", std::ios::binary); !opened) {
-            return opened.takeError();
+        auto source = readWholeFile(path, "script");
+        if (!source) {
+            return source.takeError();
         }
-        std::ostringstream buffer;
-        buffer << file.rdbuf();
-        auto source = buffer.str();
-        if (source.empty()) {
+        if (source->empty()) {
             return srt::Error(srt::Error::InvalidFormat,
                               "the script is empty: " + stdc::path::to_utf8(path));
         }

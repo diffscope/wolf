@@ -28,19 +28,13 @@ namespace wolf::onset {
     }
 
     srt::Expected<RuleTable> RuleTable::load(const fs::path &path) {
-        std::ifstream file;
-        if (auto opened = openForReading(file, path, "onset rules"); !opened) {
-            return opened.takeError();
-        }
-        std::ostringstream stream;
-        stream << file.rdbuf();
-        if (file.bad()) {
-            return srt::Error(srt::Error::FileNotOpen,
-                              "failed to read the onset rules: " + stdc::path::to_utf8(path));
+        auto text = readWholeFile(path, "onset rules");
+        if (!text) {
+            return text.takeError();
         }
 
         stdc::json::ParseError error;
-        const auto document = srt::JsonValue::fromJson(stream.str(), true, &error);
+        const auto document = srt::JsonValue::fromJson(*text, true, &error);
         if (error || !document.isObject()) {
             // The parser error records the position at which parsing stopped. Rule files are
             // written by hand, so that position is required for a usable diagnostic.

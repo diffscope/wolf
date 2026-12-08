@@ -22,15 +22,12 @@ namespace wolf::multig2p {
         constexpr char END[] = "<eos>";
 
         srt::Expected<srt::JsonValue> readJson(const fs::path &path) {
-            std::ifstream file;
-            if (auto opened = openForReading(file, path, "bundle file", std::ios::binary);
-                !opened) {
-                return opened.takeError();
+            auto text = readWholeFile(path, "bundle file");
+            if (!text) {
+                return text.takeError();
             }
-            std::ostringstream buffer;
-            buffer << file.rdbuf();
             stdc::json::ParseError error;
-            auto value = srt::JsonValue::fromJson(buffer.str(), false, &error);
+            auto value = srt::JsonValue::fromJson(*text, false, &error);
             if (error) {
                 return srt::Error(srt::Error::InvalidFormat,
                                   stdc::path::to_utf8(path) +

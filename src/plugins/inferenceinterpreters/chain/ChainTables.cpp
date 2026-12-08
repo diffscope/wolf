@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <fstream>
+#include <sstream>
 #include <utility>
 
 #include <stdcorelib/path.h>
@@ -79,14 +80,15 @@ namespace wolf::chain {
     }
 
     srt::Expected<ChainDictionary> ChainDictionary::load(const fs::path &path) {
-        std::ifstream file;
-        if (auto opened = openForReading(file, path, "dictionary"); !opened) {
-            return opened.takeError();
+        auto text = readWholeFile(path, "dictionary");
+        if (!text) {
+            return text.takeError();
         }
+        std::istringstream stream(*text);
         ChainDictionary dictionary;
         std::string line;
         std::size_t number = 0;
-        while (std::getline(file, line)) {
+        while (std::getline(stream, line)) {
             ++number;
             stripLineDecorations(line, number == 1);
             if (line.empty()) {
@@ -107,10 +109,6 @@ namespace wolf::chain {
             }
             auto word = baseWord(line.substr(0, tab));
             dictionary.m_entries[std::move(word)].push_back(line.substr(tab + 1));
-        }
-        if (file.bad()) {
-            return srt::Error(srt::Error::FileNotOpen,
-                              "failed to read the dictionary: " + stdc::path::to_utf8(path));
         }
         if (dictionary.m_entries.empty()) {
             return srt::Error(srt::Error::InvalidFormat,

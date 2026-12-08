@@ -48,6 +48,18 @@ namespace wolf {
                                        std::string_view what,
                                        std::ios::openmode mode = std::ios::in);
 
+    /// Reads the whole of \a path and returns its contents.
+    ///
+    /// The file is read in binary mode, so that the size check below compares the bytes of the
+    /// file with the bytes that were copied, and line endings reach the caller unchanged.
+    ///
+    /// A read that stops before the end is reported as FileNotOpen. The stream does not report it
+    /// by itself: a copy that goes through the stream's buffer bypasses the stream's extractors,
+    /// so a short read leaves the stream with no error bit set. The number of bytes that were
+    /// copied is therefore compared with the size of the file.
+    srt::Expected<std::string> readWholeFile(const std::filesystem::path &path,
+                                             std::string_view what);
+
 }
 
 #endif // WOLF_TEXTUTIL_FILES_H

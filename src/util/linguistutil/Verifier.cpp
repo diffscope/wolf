@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <fstream>
+#include <sstream>
 #include <set>
 #include <utility>
 
@@ -65,13 +66,14 @@ namespace wolf {
 
         // Reads the first tab separated column of every non-empty line.
         srt::Expected<void> loadWords(const fs::path &path, std::set<std::string> &words) {
-            std::ifstream file;
-            if (auto opened = openForReading(file, path, "verify dictionary"); !opened) {
-                return opened.takeError();
+            auto text = readWholeFile(path, "verify dictionary");
+            if (!text) {
+                return text.takeError();
             }
+            std::istringstream stream(*text);
             std::string line;
             bool first = true;
-            while (std::getline(file, line)) {
+            while (std::getline(stream, line)) {
                 stripLineDecorations(line, first);
                 first = false;
                 if (line.empty()) {

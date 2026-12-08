@@ -17,14 +17,12 @@ namespace wolf {
     namespace {
 
         srt::Expected<srt::JsonValue> readJsonFile(const fs::path &path, std::string_view what) {
-            std::ifstream file;
-            if (auto opened = openForReading(file, path, std::string(what) + " file"); !opened) {
-                return opened.takeError();
+            auto text = readWholeFile(path, std::string(what) + " file");
+            if (!text) {
+                return text.takeError();
             }
-            std::ostringstream stream;
-            stream << file.rdbuf();
             stdc::json::ParseError error;
-            auto value = srt::JsonValue::fromJson(stream.str(), true, &error);
+            auto value = srt::JsonValue::fromJson(*text, true, &error);
             if (error) {
                 return srt::Error(srt::Error::InvalidFormat, "the file named by " +
                                                                  std::string(what) +

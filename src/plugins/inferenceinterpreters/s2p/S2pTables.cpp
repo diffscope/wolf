@@ -1,6 +1,7 @@
 #include "S2pTables.h"
 
 #include <fstream>
+#include <sstream>
 #include <utility>
 
 #include <stdcorelib/path.h>
@@ -58,15 +59,16 @@ namespace wolf::s2p {
     }
 
     srt::Expected<DictionaryTable> DictionaryTable::load(const fs::path &path) {
-        std::ifstream file;
-        if (auto opened = openForReading(file, path, "S2P dictionary"); !opened) {
-            return opened.takeError();
+        auto text = readWholeFile(path, "S2P dictionary");
+        if (!text) {
+            return text.takeError();
         }
+        std::istringstream stream(*text);
 
         DictionaryTable table;
         std::string line;
         std::size_t number = 0;
-        while (std::getline(file, line)) {
+        while (std::getline(stream, line)) {
             ++number;
             stripLineDecorations(line, number == 1);
             if (line.empty()) {
@@ -84,10 +86,6 @@ namespace wolf::s2p {
                 return parseError(path, number, "duplicate pronunciation");
             }
         }
-        if (file.bad()) {
-            return srt::Error(srt::Error::FileNotOpen,
-                              "failed to read the S2P dictionary: " + stdc::path::to_utf8(path));
-        }
         return table;
     }
 
@@ -97,15 +95,16 @@ namespace wolf::s2p {
     }
 
     srt::Expected<MappingTable> MappingTable::load(const fs::path &path) {
-        std::ifstream file;
-        if (auto opened = openForReading(file, path, "S2P mapping"); !opened) {
-            return opened.takeError();
+        auto text = readWholeFile(path, "S2P mapping");
+        if (!text) {
+            return text.takeError();
         }
+        std::istringstream stream(*text);
 
         MappingTable table;
         std::string line;
         std::size_t number = 0;
-        while (std::getline(file, line)) {
+        while (std::getline(stream, line)) {
             ++number;
             stripLineDecorations(line, number == 1);
             if (line.empty()) {
@@ -119,10 +118,6 @@ namespace wolf::s2p {
                      .second) {
                 return parseError(path, number, "duplicate source phoneme");
             }
-        }
-        if (file.bad()) {
-            return srt::Error(srt::Error::FileNotOpen,
-                              "failed to read the S2P mapping: " + stdc::path::to_utf8(path));
         }
         return table;
     }
