@@ -340,6 +340,17 @@ namespace wolf {
                     SingerLanguages languages;
                     if (auto read = SingerLanguages::read(*singer)) {
                         languages = std::move(*read);
+                    } else {
+                        // The provider validates the same declaration when it is registered, so a
+                        // failure here means the linguist plugin was not registered and this
+                        // declaration passed no validation at all. The reserved markers are lost
+                        // with it, and the warning is the only diagnostic the unit produces.
+                        logCategory().srtWarning(
+                            "singer %1 has a language map that cannot be read: %2",
+                            srt::ContribLocator(package.id(), srt::SingerCategory::NAME,
+                                                spec->locator().contributionId())
+                                .toString(),
+                            read.error().message());
                     }
                     auto extension = LinguistApi::WolfPipelineExtension::from(*singer);
                     if (extension == nullptr) {
@@ -405,6 +416,9 @@ namespace wolf {
         std::string unmountedReasonFor(const SingerRef &singer, std::string_view language) const {
             bool ambiguous = false;
             const auto record = findByRef(unmounted, singer, ambiguous);
+            if (ambiguous) {
+                return "several versions of this singer are loaded; name one";
+            }
             if (record == nullptr) {
                 return {};
             }
