@@ -6,8 +6,6 @@
 
 验证使用生成的语言测试包、已安装语言资源及生成的 voicebank 夹具，不依赖真实歌手模型。私有缓存和执行辅助类型通过各自所属头文件的并发及生命周期测试验证。
 
-本轮完整工作区验证：先确认构建退出码为 0，再运行 CTest。wolf 注册 41 项测试，Boost.Test 实际执行 7030 条断言。全部通过，无跳过。
-
 | 产品文件 | 类及内部类型 | 测试入口 | 验证方式 |
 |---|---|---|---|
 | [include/wolf/Api/Inferences/Common/1/CommonApiL1.h](../../include/wolf/Api/Inferences/Common/1/CommonApiL1.h) | `LanguageScheme` | [test_CommonApiL1](../../src/tests/auto/Api/Inferences/Common/1/test_CommonApiL1.cpp) | 直接测试 |

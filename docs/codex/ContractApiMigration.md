@@ -7,5 +7,3 @@
 S2p 的符号保持能力通过 Exports::preservesSymbols 提供。实现保证始终保留输入的发音单元时设为 true，未知或条件性行为保持 false。direct 实现声明 true，其他内置实现保持 false。该能力由解释器生成，不是新增的清单字段。wolflinguist 读取该能力，不按变体名称维护白名单。
 
 ContribSpecPayload 只提供 contract() 多态接口。各类 payload 保存自己的身份，configuration 从其完整三元组返回契约引用，不重复保存契约字符串。configuration 校验三项，其余 payload 校验 interface 和 level。
-
-2026-11-17 验证：使用 synthrt 的 build/contract-identity-install，构建退出码为 0。40 项 CTest 通过。S2pInterpreter 的 5 个用例、38 条断言通过。
