@@ -1,10 +1,10 @@
-# wolf 链推理契约（L3）
+﻿# wolf 链推理契约（L3）
 
 ## 1. 目的与读者
 
 本文是 G2P、S2P、Onset 三份推理契约的 Level 1 规范，规定模块声明哪些键、宿主与解释器每次调用交换什么、C++ 面用哪些类型承载。任务的创建、并发、取消、停等与失败降级不在本文范围，见 [LinguistRuntime.md](LinguistRuntime.md)。上位规范为 [spec 2.4](https://github.com/diffscope/synthrt/blob/main/docs/ds-spec-2.4.md)。读者有两类。编写推理解释器与语言包的作者，需要知道必须实现什么、可以声明什么。对接 wolf 的宿主开发者，需要知道能依赖哪些类型与取值。
 
-三份契约都只发布 Level 1，模块属于 synthrt 内置 `inference` 类别：解释器派生 `srt::InferenceInterpreter`，插件嵌入 IID `org.openvpi.synthrt.plugin.InferenceInterpreter`。wolf 只为这些契约发布头文件与解释器插件，不注册新类别（插件安装布局见 [LinguistRuntime.md](LinguistRuntime.md) 的「插件安装布局」）。role 名与基数由语言组合规定，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「imports（组合规则）」。各变体的 `configuration` 与行为见 [LinguistVariants.md](LinguistVariants.md) 的「收录变体清单」。
+三份契约都只发布 Level 1，模块属于 synthrt 内置 `inference` 类别：解释器派生 `srt::InferenceInterpreter`，插件嵌入 IID `org.openvpi.synthrt.plugin.InferenceInterpreter`。wolf 只为这些契约发布头文件与解释器插件，不注册新类别（插件安装布局见 [LinguistRuntime.md](LinguistRuntime.md) 的「插件安装布局」）。role 名与基数由语言组合规定，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「`imports`」。各变体的 `configuration` 与行为见 [LinguistVariants.md](LinguistVariants.md) 的「收录变体清单」。
 
 各 (interface, level) 的 `exports` 与 `imports[].options` 有机器可读 schema，位于 `docs/schemas/`：`g2p-1-exports.schema.json`、`s2p-1-exports.schema.json`、`onset-1-exports.schema.json` 与三份 `*-1-import-options.schema.json`，共享定义 `language-scheme.schema.json` 与 `string-set.schema.json`。
 
@@ -22,7 +22,7 @@
 
 ### 2.2 Level
 
-`(interface, level)` 决定 `exports` 与 `imports[].options` 的词汇。三份契约当前只有 Level 1，头文件位于 `include/wolf/Api/Inferences/<Contract>/1/`。目标 level 不改变 role 与匹配规则，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「目标契约与 level」。递增 Level 或另立 interface 的判据见 spec 2.4 与 [LinguistVariants.md](LinguistVariants.md) 的「变体治理」。
+`(interface, level)` 决定 `exports` 与 `imports[].options` 的词汇。三份契约当前只有 Level 1，头文件位于 `include/wolf/Api/Inferences/<Contract>/1/`。目标 level 不改变 role 与匹配规则，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「`imports`」。递增 Level 或另立 interface 的判据见 spec 2.4 与 [LinguistVariants.md](LinguistVariants.md) 的「变体治理」。
 
 ### 2.3 执行体接口
 
@@ -46,7 +46,7 @@
 | 字符串集 | 三者各有一个键名 | G2P `symbols`、S2P `phonemes`、Onset `knownPhonemes` |
 | `openSet` | G2P、S2P | 布尔，缺省 `false` |
 
-字符串集可写成内联数组或指向 JSON 数组的路径，路径相对声明文件所在目录，元素非空且互不重复。三个字符串集都可省略，省略不阻碍加载，只是少一侧可做静态比对，宿主应告警。`openSet` 缺省 `false` 表示字符串集是全集，`true` 表示它是已知部分。它的含义与宿主可据此做什么，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「`openSet`：非全集清单的声明」。本文只记录哪个契约有这个键以及缺省值。`exports` 出现未知键、字符串集元素为空或重复、`languages` 格式不符、`openSet` 非布尔，都是加载期失败（`InvalidFormat`），不是告警。
+字符串集可写成内联数组或指向 JSON 数组的路径，路径相对声明文件所在目录，元素非空且互不重复。三个字符串集都可省略，省略不阻碍加载，只是少一侧可做静态比对，宿主应告警。`openSet` 缺省 `false` 表示字符串集是全集，`true` 表示它是已知部分。它的含义与宿主可据此做什么，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「`openSet`」。本文只记录哪个契约有这个键以及缺省值。`exports` 出现未知键、字符串集元素为空或重复、`languages` 格式不符、`openSet` 非布尔，都是加载期失败（`InvalidFormat`），不是告警。
 
 ### 2.7 空格定界
 
@@ -64,7 +64,7 @@
 | `symbols` | path \| array&lt;string&gt; | 否 | 可能输出的原子符号清单 |
 | `openSet` | boolean | 否 | 缺省 `false` |
 
-`symbols` 的产出含空格时按空格拆分后计入，不含空格时整串为一个符号，音节这类发音单元也可以是符号。省略 `symbols` 时宿主无法比对产出与语言链末端音素，应告警。`symbols` 与音素类清单不做跨键比对，理由与执行方见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「归编辑期 lint 的比对」。
+`symbols` 的产出含空格时按空格拆分后计入，不含空格时整串为一个符号，音节这类发音单元也可以是符号。省略 `symbols` 时宿主无法比对产出与语言链末端音素，应告警。`symbols` 与音素类清单不做跨键比对，理由与执行方见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「打包期 lint 判据」。
 
 ### 3.2 imports 与 options
 
@@ -128,7 +128,7 @@
 | `phonemes` | path \| array&lt;string&gt; | 否 | 可能产出的音素清单（产出集） |
 | `openSet` | boolean | 否 | 缺省 `false` |
 
-`phonemes` 是产出集，不是识别集，保留音素不列入。它只服务宿主的静态比对与告警，方向为产出集 ⊆ 语言链末端的 `phonemes`，比对结果不构成加载失败，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「对齐基准」与「归编辑期 lint 的比对」。`dict` 与 `mapping` 的清单可由表静态推导，`direct` 与 `lua` 不能，后两者由作者显式补齐或省略。
+`phonemes` 是产出集，不是识别集，保留音素不列入。它只服务宿主的静态比对与告警，方向为产出集 ⊆ 语言链末端的 `phonemes`，比对结果不构成加载失败，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「打包期 lint 判据」。`dict` 与 `mapping` 的清单可由表静态推导，`direct` 与 `lua` 不能，后两者由作者显式补齐或省略。
 
 ### 4.2 imports 与 options
 
@@ -184,9 +184,9 @@ Level 1 不定义逐单元 error 通道。一个发音没有命中时产出空�
 
 ### 5.5 约束
 
-- `onsets` 与输入等长。`true` 的位置是一个词的起点，`false` 的音素归入前一个词（见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「Onset 缺席时的规定产出」）。
+- `onsets` 与输入等长。`true` 的位置是一个词的起点，`false` 的音素归入前一个词（见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「缺席时的规定产出」）。
 - `knownPhonemes` 是识别集，与 S2P `phonemes` 的产出集含义不同，两键的比对逻辑不得混用。
-- 覆盖比对只按已声明下界解释，且仅告警。被通配 `"*"` 覆盖的音素不得告警，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「归编辑期 lint 的比对」。
+- 覆盖比对只按已声明下界解释，且仅告警。被通配 `"*"` 覆盖的音素不得告警，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「打包期 lint 判据」。
 
 ## 6. C++ 面
 
@@ -210,10 +210,10 @@ Level 1 不定义逐单元 error 通道。一个发音没有命中时产出空�
 | `Result` | `srt::TaskResult` | `words`（`WordOutput`） | `phonemes` | `onsets` |
 | `Executive` | `srt::InferenceExecutive` | `initialize` / `start` / `startAsync` | 同左 | 同左 |
 
-`WordOutput` 是 G2P 的逐词结构，字段为 `pronunciation`、`candidates`、`mode`、`error`、`hitSource`。`S2p::L1::Exports::preservesSymbols` 是解释器生成的能力标志，不是清单键（`docs/schemas/s2p-1-exports.schema.json` 不含该键）。该标志对 `direct` 为 `true`，其余变体为 `false`（`S2pInterpreter.cpp:201`）。宿主用它判断组合是否有独立的发音层，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「发音层是否独立于音素层」。
+`WordOutput` 是 G2P 的逐词结构，字段为 `pronunciation`、`candidates`、`mode`、`error`、`hitSource`。`S2p::L1::Exports::preservesSymbols` 是解释器生成的能力标志，不是清单键（`docs/schemas/s2p-1-exports.schema.json` 不含该键）。该标志对 `direct` 为 `true`，其余变体为 `false`（`S2pInterpreter.cpp:201`）。宿主用它判断组合是否有独立的发音层，见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「层形状查询」。
 
 `Exports`、`ImportOptions`、`RuntimeOptions`、`InitArgs`、`StartInput`、`Result` 的构造函数不接受变体名，只把 `Contract` 交给基类。变体信息在 `configuration` 里以完整三元组声明。
 
 ## 7. 指针
 
-语言身份、组合规则、二元组命中与校验分层见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「语言身份」「imports（组合规则）」「二元组命中（本层的核心裁决）」「校验的分层落点」。变体清单、`configuration` 公约与逐变体行为见 [LinguistVariants.md](LinguistVariants.md) 的「收录变体清单」「`configuration` 公约」「变体治理」。执行体树、任务与并发、失败降级、诊断通道见 [LinguistRuntime.md](LinguistRuntime.md) 的「执行体监督树」「任务与并发模型」「失败与降级语义」「诊断通道」。分层索引与文档地图见 [LinguistArchitecture.md](LinguistArchitecture.md) 的「层栈」。
+语言身份、组合规则、二元组命中与校验分层见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「语言域身份」「组合契约」「二元组命中」「校验分层与 lint 判据」。变体清单、`configuration` 公约与逐变体行为见 [LinguistVariants.md](LinguistVariants.md) 的「收录变体清单」「`configuration` 公约」「变体治理」。执行体树、任务与并发、失败降级、诊断通道见 [LinguistRuntime.md](LinguistRuntime.md) 的「执行体监督树」「任务与并发模型」「失败与降级语义」「诊断通道」。分层索引与文档地图见 [LinguistArchitecture.md](LinguistArchitecture.md) 的「层栈」。

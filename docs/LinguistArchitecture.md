@@ -12,7 +12,7 @@ L0 至 L6 是主栈，变体面与发布面是两个正交平面，不属于主�
 | L1 语言域身份层 | 注册 `linguist` 类别（库加载时静态注册），解析 `(language, scheme)` 身份与可选 `defaultLyric`，规定贡献 ID 书写惯例 | [LinguistDomainContract.md](LinguistDomainContract.md) 的「语言域身份」 |
 | L2 语言组合契约层 | `org.openvpi.wolf.linguist.WolfLinguist` 契约、三个固定 role（`linguist/g2p`、`linguist/s2p`、`linguist/onset`）、`exports.phonemes` 与 `openSet`、歌手语言映射 | 同文的「组合契约」「歌手语言映射」 |
 | L3 链推理契约层 | G2P、S2P、Onset 三份 `inference` 契约的 IO 词汇与 exports | [LinguistInferenceContract.md](LinguistInferenceContract.md) |
-| L4 运行时装配层 | pipeline extension 挂载、执行体树、二元组注入、深度截断与取消 | [LinguistRuntime.md](LinguistRuntime.md) 的「运行时装配层」 |
+| L4 运行时装配层 | pipeline extension 挂载、执行体树、二元组注入、深度截断与取消 | [LinguistRuntime.md](LinguistRuntime.md) 的「运行时装配」 |
 | L5 宿主接入层 | 解析次序、缺省语言与缺依赖呈现等宿主策略，属建议级，wolf 不实现 | 同文的「宿主接入层（建议级）」 |
 | L6 会话层 | 目录快照、就绪三态与负缓存、执行体池、保留标记、取消句柄 | [LinguistSession.md](LinguistSession.md) 的「会话职责」「状态机与缓存」 |
 
