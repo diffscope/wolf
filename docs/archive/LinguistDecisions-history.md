@@ -1,4 +1,4 @@
-﻿# wolf 语言域决策历史归档
+# wolf 语言域决策历史归档
 
 > 归档文档。本文收录被取代的决策、只对历史版本成立的形态与决策过程记录，不描述当前行为。当前结论见 [LinguistDecisions.md](../LinguistDecisions.md)。
 
@@ -258,7 +258,7 @@ dsinfer 在 main 线上随 synthrt 一起安装自己的 CMake 包（`lib/cmake/
 
 ### A62 — L6 设计的自检结论
 
-**决策**：在实现之前按三条判据自检设计（能否稳定实现、扩展接口是否足够、有无过度冗余），并据此修正。完整清单见 [LinguistSession.md](LinguistSession.md) §12。
+**决策**：在实现之前按三条判据自检设计（能否稳定实现、扩展接口是否足够、有无过度冗余），并据此修正。完整清单见 [LinguistSession.md](../LinguistSession.md) §12。
 
 **两处不修正即会导致崩溃**：
 
