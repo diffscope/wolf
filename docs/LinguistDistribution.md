@@ -1,4 +1,4 @@
-# wolf 公共语言包发布与 vcpkg 端口
+﻿# wolf 公共语言包发布与 vcpkg 端口
 
 本文规定公共语言包的**形态、身份、版本模型与发布渠道**，以及 wolf 的 **vcpkg 端口拓扑**。
 
@@ -319,5 +319,5 @@ lib/synthrt-wolf/plugins/inferenceinterpreters/multig2p/
 - 运行期装配、失败语义与插件路径：见 [LinguistRuntime.md](LinguistRuntime.md) 的「插件安装布局」。
 - 决策台账：见 [LinguistDecisions.md](LinguistDecisions.md) 的「A 系列：现行架构决策」。
 - 现状、验证基线与未决项：见 [Status.md](Status.md) 的「未决项」。
-- 构建入口与 feature 用法：见 [README.zh_CN.md](README.zh_CN.md) 的「VCPKG 包」。
+- 构建入口与 feature 用法：见 [README.zh_CN.md](README.zh_CN.md) 的「清单 feature」。
 - 上位规范：spec 2.4，原文在 synthrt 仓库的 `docs/ds-spec-2.4.md`，本仓库不保存副本。

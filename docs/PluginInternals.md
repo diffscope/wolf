@@ -117,4 +117,4 @@
 | `src/tests/auto/CMakeLists.txt` | `wolf_add_test`、分层与测试环境 |
 | `src/tests/auto/plugins/CMakeLists.txt` | 插件测试、静态插件与 `<target>_objects` |
 
-文档索引见 Status.md 的「文档」。构建、依赖与当前验证结果见 Status.md 的「验证」。
+文档索引见 [LinguistArchitecture.md](LinguistArchitecture.md) 的「文档地图」。构建、依赖与当前验证结果见 [Status.md](Status.md) 的「验证」。

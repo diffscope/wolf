@@ -2,134 +2,30 @@
 
 [中文](docs/README.zh_CN.md)
 
-A linguistic layer for [synthrt](https://github.com/diffscope/synthrt), which adds the `linguist` contribution category to the packages synthrt loads.
+wolf is a library that adds the `linguist` contribution category to [synthrt](https://github.com/diffscope/synthrt). It is not a program: an editor or a tool embeds it next to synthrt. It gives a host:
 
-synthrt knows about singers and inferences. It does not know about linguist contributions, and it does not need to: a contribution category is registered rather than built in, so a library linked into the program can add a kind of its own. wolf is that library. A package declares `linguist` contributions the same way it declares anything else and refers to one through the same syntax.
-
-Nothing here is a program. It is a library for an editor or a tool to embed, alongside synthrt.
-
-## The Linguist Contribution
-
-A package lists a linguist in the `contributions.linguist` array of its `desc.json`. Each entry is `{ "id": ..., "path": ... }` and points to a linguist manifest; the entry form is common to all categories (spec 2.4 §功能贡献) and is specified for this category in [docs/LinguistDomainContract.md](docs/LinguistDomainContract.md) §1.1, so it is not repeated here. A linguist manifest looks like this:
-
-```json
-{
-  "name": "普通话",
-  "interface": "org.openvpi.wolf.linguist.WolfLinguist",
-  "level": 1,
-  "variant": "wolf",
-  "language": "cmn",
-  "scheme": "pinyin",
-  "exports": {
-    "phonemes": [ "a", "o", "e", "i", "u", "v" ]
-  },
-  "configuration": {},
-  "imports": [
-    { "role": "linguist/g2p", "ref": ":inference/g2p" },
-    { "role": "linguist/s2p", "ref": ":inference/s2p" }
-  ]
-}
-```
-
-The `(interface, level, variant)` triple selects a provider through synthrt's interpreter discovery. The provider interprets `exports`, `configuration`, import options, execution factories, validators, and extensions for that contract.
-
-`language` and `scheme` are fields that the `linguist` category adds to every declaration and reads before a provider is selected; `exports` contains the declaration of the linguist about itself, and `configuration` the provider-specific resources. Relative paths resolve against the declaration file's directory. The category, its identity fields and the singer-side mapping are specified in [docs/LinguistDomainContract.md](docs/LinguistDomainContract.md).
-
-A linguist is referred to like any other contribution:
-
-```
-vendor/sample:linguist/mandarin        # a module in a resolved direct dependency
-:linguist/mandarin                     # a module in the referring package
-```
-
-A reference carries no version: the version of `vendor/sample` to which it binds comes from the entry for that package in the `dependencies` of the referring package (spec 2.4 §结构标识符与 ModuleReference 文法), and a reference to a module of the referring package itself uses the leading `:` form (spec 2.4 §结构标识符与 ModuleReference 文法).
-
-## Providing a linguist
-
-Implement `wolf::LinguistProvider` and expose it through a `wolf::LinguistProviderPlugin`. The provider owns all contract-specific behavior, including import options, execution factories, validators, and spec extensions:
-
-```cpp
-class MyLinguistProviderPlugin : public wolf::LinguistProviderPlugin {
-public:
-    srt::Expected<std::unique_ptr<srt::ContribInterpreter>>
-        create(const srt::ContribContractTriplet &triplet) override {
-        // Validate the requested contract and return its provider.
-    }
-};
-
-STDC_EXPORT_PLUGIN(MyLinguistProviderPlugin)
-```
-
-The bundled implementation lives in `src/plugins/linguistproviders/wolflinguist`. Its `WolfLinguistProvider` supports `org.openvpi.wolf.linguist.WolfLinguist`, Level 1, variant `wolf`. The wolf library registers the category and defines the provider abstraction, but it does not create Wolf Level 1 runtime objects itself.
-
-```cpp
-auto spec = package->contribution("linguist", "mandarin")
-                 ->as<wolf::LinguistSpec>();
-```
-
-## Why wolf must be linked, not loaded
-
-A `SynthUnit` reads the list of registered categories once, when it is constructed. wolf registers `linguist` before `main`, so any unit built afterwards has it. A plugin could not do the same: plugins load lazily *through* a unit, so by the time one runs its static initializers, that unit has already built its categories. Contributing a category is something a linked library does.
-
-Linking alone is not sufficient. A linker that drops unreferenced libraries, as ELF linkers do under `--as-needed` and the MSVC linker does for every import library, drops wolf from a host that uses only the category and references no wolf symbol. Such a host calls `wolf::linkLinguistCategory()` once before it constructs a unit. The function has an empty body; the reference to it keeps the library on the link line.
-
-## Versioning and ABI
-
-The current version is 0.4.0.0. **No ABI guarantee applies before version 1.0.** Most types that a host uses are value types in public headers, namely `LanguageStatus`, `LanguageEntry`, `SingerEntry`, `SingerRef` and every payload under `Api/`. A new field changes the size of such a type, and a new virtual function changes the vtable of a contract interface such as `WolfPipelineExtension`. Mixing objects compiled against two versions of these headers is undefined behavior rather than a link error, and therefore produces no diagnostic.
-
-The public headers are those under `Api/`, `Linguist/`, `Session/` and `Support/`, together with the root header `wolf/wolf_global.h`. `wolf/Support` holds the two components that must exist once per process, the resource cache `wolf::ResourceCache` and the log category of wolf `wolf::logCategory()`, which libwolf exports and which a host or a provider built on wolf may use. The stateless helpers that the plugins of this repository share are compiled with hidden visibility into the static libraries under `src/util`: `linguistutil` holds the manifest and contract readers, the verifier and the input rules, `textutil` the reading of text resources and UTF-8, and `executiveutil` the bases of the executives, as headers only. libwolf and each plugin link the libraries that they use privately, the libraries are not installed, and no binary exports their symbols. A provider built outside this repository depends only on the installed headers and on synthrt.
-
-**A host must be rebuilt whenever the version of wolf changes.** The version is raised in the same commit as every ABI-breaking change, so a changed version number indicates that a rebuild is required. The installed CMake package is written with `AnyNewerVersion` compatibility, so `find_package(synthrt-wolf)` with a version also accepts a newer version and does not detect that a rebuild is required. `wolf::LinguistSession` and `wolf::CancelToken` are the two public types held behind a pimpl, and their layouts are therefore stable across versions.
+- a language identity `(language, scheme)` and the Level 1 `org.openvpi.wolf.linguist.WolfLinguist` composition contract, which binds a singer language to the G2P, S2P and Onset inference contracts through the fixed roles `linguist/g2p`, `linguist/s2p` and `linguist/onset`;
+- plugins that interpret those contracts, and a pipeline extension that runs them per singer language with depth truncation, cancellation and a shared resource cache;
+- a session layer, `wolf::LinguistSession`, which catalogs packages, reports readiness and pools executives.
 
 ## Requirements
 
-CMake 3.19 or later, and Git, with which vcpkg and its overlays are checked out.
+CMake 3.19 or later, a C++17 compiler, Ninja, Git, and Python 3 for the fixture and lint scripts. Every dependency, including synthrt, is installed by vcpkg from the manifest in `scripts/vcpkg-manifest`.
 
-Every dependency, including synthrt, is installed through vcpkg from the manifest in `scripts/vcpkg-manifest`. Ports resolve through two overlays in order: `scripts/vcpkg-ports` in this repository, which holds the `synthrt-main` and `wolf-lang-packages` ports, and then the shared overlay that `scripts/vcpkg-sources.json` specifies.
+Ports resolve through two overlays in order, `scripts/vcpkg-ports` in this repository and then the shared overlay that `scripts/vcpkg-sources.json` specifies. This repository's overlay provides three ports. `synthrt-main` is a source build of the synthrt main line, the contribution framework wolf builds on, pinned to a commit on `main`, always building dsinfer and adding ONNX Runtime through its `onnx` feature. `wolf-lang-packages` is data only: the published language packages, installed under `share/wolf/packages` as a package search directory. `cpp-pinyin2` is a source build of the G2P engine that the `pinyin` interpreter links.
 
-+ [synthrt](https://github.com/diffscope/synthrt), through the in-repo `synthrt-main` port. The port pins a commit on the synthrt branch `onnxruntime-builds-uptake`, which is based on the synthrt main line. The `synthrt` port of the shared overlay pins the refactor line and is not used here.
-+ [stdcorelib](https://github.com/SineStriker/stdcorelib)
-+ [qmsetup](https://github.com/stdware/qmsetup)
-+ [BLAKE3](https://github.com/BLAKE3-team/BLAKE3), for content hashing in the resource cache.
-+ [RE2](https://github.com/google/re2), for word classification patterns. The shipped language packages use Unicode property classes such as `\p{Han}`, which `std::regex` does not support.
-+ [cpp-pinyin](https://github.com/wolfgitpr/cpp-pinyin), the G2P engine for Mandarin and Cantonese.
+The manifest also lists `blake3` for content hashing in the resource cache, `re2` for word classification patterns (the packages use `\p{Han}`, which `std::regex` does not support), `luajit` for the scripted `lua` variants, and `stdcorelib`, `stdcorelib-plugin` and `qmsetup`. `-DWOLF_DISABLE_LUAJIT=ON` builds without LuaJIT even when it is installed, and the `multig2p-onnx` variant cannot run a model without the `onnx` feature.
 
-Boost.Test is required only to build the tests.
+## Build
 
-`multig2p-onnx`, the shared model backend, requires dsinfer and its ONNX Runtime driver. dsinfer is a required dependency and the `synthrt-main` port always installs it: wolf links it for the model backend and for the DiffSinger singer exports. The optional `onnx` feature (`--x-feature=onnx`) adds `synthrt-main[onnx]`, which provides ONNX Runtime from the `onnxruntime-builds` port of the shared overlay (DirectML on Windows, CPU on other platforms, no CUDA). Without it the `multig2p-onnx` variant cannot run a model.
-
-`lua`, the scripted S2P and Onset variants, requires LuaJIT, which the manifest lists as a plain dependency. `-DWOLF_DISABLE_LUAJIT=ON` excludes it even if LuaJIT is installed. The test stub always declares a `stub-miscount` variant for the fixtures that violate the provider contract deliberately.
-
-## Setup Environment
-
-### VCPKG Packages
-
-The dependencies are installed with [vcpkg-workspace.cmake](https://github.com/stdware/dev-scripts/blob/main/docs/about-scripts/vcpkg-workspace.md), downloaded into `scripts/`. The script checks out vcpkg and the overlays that `scripts/vcpkg-sources.json` specifies into `deps/`, and installs the dependencies there. Run the following commands from the repository root.
+The dependencies are installed with [vcpkg-workspace.cmake](https://github.com/stdware/dev-scripts/blob/main/docs/about-scripts/vcpkg-workspace.md), downloaded into `scripts/`. It checks out vcpkg and the overlays that `scripts/vcpkg-sources.json` specifies into `deps/`, and installs the dependencies there. From the repository root:
 
 ```sh
 curl -fsSL -o scripts/vcpkg-workspace.cmake https://raw.githubusercontent.com/stdware/dev-scripts/main/scripts/vcpkg-workspace.cmake
 cmake -P scripts/vcpkg-workspace.cmake install -- --x-feature=tests
 ```
 
-On Windows, the script is downloaded in PowerShell or in cmd with
-
-```bat
-powershell -Command "Invoke-WebRequest -OutFile scripts/vcpkg-workspace.cmake https://raw.githubusercontent.com/stdware/dev-scripts/main/scripts/vcpkg-workspace.cmake"
-```
-
-`cmake -P scripts/vcpkg-workspace.cmake help` lists the other commands. `--dry-run` prints the commands without running them. `scripts/vcpkg-sources.local.json` takes precedence over `scripts/vcpkg-sources.json`, for example to use a local overlay.
-
-The manifest defines three features, each passed after `--` as `--x-feature=<name>`:
-
-| Feature | Effect |
-| :-- | :-- |
-| `onnx` | Optional. Provides ONNX Runtime through `synthrt-main[onnx]`, which the `multig2p-onnx` variant needs at run time. |
-| `lang-packages` | Installs the default suites of the published language packages (`cmn`, `jpn`, `yue`, `zxx` and the backends they require) through the `wolf-lang-packages` port, for use by the tests. |
-| `tests` | Adds Boost.Test. |
-
-> The overlay must be the same revision that synthrt uses, which both repositories obtain by tracking the branch `main` of the shared overlay. Two revisions of `stdcorelib-plugin` share the version string `0.1.0.0#1` but fetch different upstream refs, and they name the CMake helper differently (`stdc_add_plugin_metadata` and `stdc_add_plugin_manifest`). A revision other than the one synthrt used therefore fails at configure time.
-
-### Build
+`cmake -P scripts/vcpkg-workspace.cmake help` lists the other commands, `--dry-run` prints them without running them, and `scripts/vcpkg-sources.local.json` takes precedence over `scripts/vcpkg-sources.json`. On Windows, download the script with `powershell -Command "Invoke-WebRequest -OutFile scripts/vcpkg-workspace.cmake https://raw.githubusercontent.com/stdware/dev-scripts/main/scripts/vcpkg-workspace.cmake"`. Then configure and build:
 
 ```sh
 cmake -B build -G Ninja \
@@ -143,39 +39,101 @@ cmake --build build --target all
 cmake --build build --target install
 ```
 
-### Tests
+The overlay must be the revision that synthrt uses, which both repositories obtain by tracking the `main` branch of the shared overlay. Two revisions of `stdcorelib-plugin` share the version string `0.1.0.0#1` but fetch different upstream refs and name the CMake helper differently, so another revision fails at configure time.
 
-`-DWOLF_BUILD_TESTS=ON` builds the tests and registers them with CTest; `ctest --test-dir build` runs them. `src/tests/auto/plugins` holds the unit tests of single plugins. A build without LuaJIT omits `test_LuaInterpreters` and `test_LuaSandbox` (the registration conditions are the single source of truth for the list: `src/tests/auto/CMakeLists.txt` and `src/tests/auto/plugins/CMakeLists.txt`; the number of binaries and cases is measured in one place, the verification table of [docs/Status.md](docs/Status.md)).
+## Manifest Features
 
-The tests that load real language packages read them from the location given by the cache variable `WOLF_LANG_PACKAGES_SOURCE`, which names a directory of unpacked packages. If the variable is empty, the build uses the tree installed by the `wolf-lang-packages` port (the `lang-packages` feature). The current release, with its bundle version and the version and file name of each archive, is listed in [docs/LinguistDistribution.md](docs/LinguistDistribution.md) §5.1 (the authoritative table; not copied here to avoid drift).
+The features and their defaults are defined in `scripts/vcpkg-manifest/vcpkg.json`, the single source. Pass one after `--` as `--x-feature=<name>`:
 
-The fixture packages that seven of the automated tests read are generated by `scripts/make-test-fixtures.py`, and the repository carries the generator rather than the packages. Point the cache variable `WOLF_TEST_FIXTURES_SOURCE` at a directory that the script produced:
+- `onnx`: adds ONNX Runtime through `synthrt-main[onnx]`, which the model-backed `multig2p-onnx` variant needs at run time.
+- `lang-packages`: installs the published language packages through the `wolf-lang-packages` port, for the tests that read real packages.
+- `tests`: adds Boost.Test.
+
+## Tests
+
+`-DWOLF_BUILD_TESTS=ON` builds the tests and registers them with CTest, and `ctest --test-dir build` runs them. A data-dependent test exits with status 77 when its data is absent, which CTest reports as skipped.
+
+Language packages come from `WOLF_LANG_PACKAGES_SOURCE`, a directory of unpacked packages, or, when it is empty, from the tree that the `wolf-lang-packages` port installs. The fixture packages are generated rather than committed:
 
 ```sh
 python3 scripts/make-test-fixtures.py --output build/test-fixtures
 cmake -B build -DWOLF_TEST_FIXTURES_SOURCE=build/test-fixtures ...
 ```
 
-`--check` compares an existing directory against the script and reports every difference, which is how the packages were verified byte for byte before they stopped being committed.
+`--check` compares an existing directory against the generator. `scripts/make-voicebank-fixture.py` generates the voicebank fixture that the host flow test reads from `WOLF_VOICEBANK_FIXTURE_SOURCE`. The release that the port pins is listed in [docs/LinguistDistribution.md](docs/LinguistDistribution.md) §4.1.
 
-The host flow test additionally reads the voicebank fixture that `scripts/make-voicebank-fixture.py` generates, from the cache variable `WOLF_VOICEBANK_FIXTURE_SOURCE`. A test whose data is absent exits with status 77, which CTest reports as skipped.
+CI (`.github/workflows/ci.yml`) builds on Linux with `onnx`, `tests` and `lang-packages` and on Windows with `onnx` and `tests`. It generates the fixtures, runs the declaration lint and its self tests, runs CTest, then installs wolf and builds and runs `.github/consumer` against the installed package, which checks `synthrt::wolf`, the absence of the private `src/util` headers and the plugin category directories.
 
-CI (`.github/workflows/ci.yml`) builds with the `onnx` and `tests` features on Linux and Windows, and adds `lang-packages` on Linux so that the release the port pins is exercised. It runs the self tests of the declaration lint and the lint on `build/test-fixtures/wolf-lang-zxx` (the directory that `scripts/make-test-fixtures.py` above produced), runs CTest, and then installs wolf, and builds and runs `.github/consumer` against the installed package. The consumer check verifies the `synthrt::wolf` target and the absence of Support headers, and the program checks the category directories that the imported plugin targets of the package name.
+## Install Layout
 
-### Installed Layout
+Which files `cmake --install` writes is listed in [docs/LinguistDistribution.md](docs/LinguistDistribution.md), section "wolf 的安装内容", and the plugin tree that a host passes to `SynthUnit::setPluginPaths` is described in [docs/LinguistRuntime.md](docs/LinguistRuntime.md), section "插件安装布局".
 
-The package installs the headers under `include/`, the library, and the CMake package config. The plugins are installed under `lib/synthrt-wolf/plugins/<category>/<name>/` of the install prefix, where `<category>` is `inferenceinterpreters` or `linguistproviders`, and the build tree uses the same layout. A host passes `<prefix>/lib/synthrt-wolf/plugins/linguistproviders` and `<prefix>/lib/synthrt-wolf/plugins/inferenceinterpreters` to `SynthUnit::setPluginPaths`, listed with the directories of the other libraries that ship interpreters of the same category. The CMake package exports every installed plugin as an imported target, such as `synthrt::wolfchain`, so a CMake project reads the directory of a plugin with `$<TARGET_FILE_DIR:synthrt::wolfchain>`, which also resolves the Debug tree of a vcpkg installation.
+## The Linguist Contribution
 
-## How to Use
+A package lists a linguist in the `contributions.linguist` array of its `desc.json`. Each entry is `{ "id": ..., "path": ... }` and points to a linguist manifest. The entry form is common to all categories (spec 2.4 §功能贡献), and the rules of this category are in [docs/LinguistDomainContract.md](docs/LinguistDomainContract.md).
+
+```json
+{
+  "interface": "org.openvpi.wolf.linguist.WolfLinguist", "level": 1, "variant": "wolf",
+  "language": "cmn", "scheme": "pinyin",
+  "exports": { "phonemes": [ "a", "o", "e", "i", "u", "v" ] }, "configuration": {},
+  "imports": [ { "role": "linguist/g2p", "ref": ":inference/g2p" },
+               { "role": "linguist/s2p", "ref": ":inference/s2p" } ]
+}
+```
+
+The `(interface, level, variant)` triple selects a provider through synthrt's interpreter discovery, and the provider interprets `exports`, `configuration`, import options, execution factories, validators and extensions for that contract. `language` (ISO 639-3) and `scheme` are fields that the category adds to every declaration and reads before a provider is selected. Relative paths resolve against the directory of the declaration file.
+
+A linguist is referred to like any other contribution, as `vendor/sample:linguist/mandarin` or as `:linguist/mandarin` for a module of the referring package. A reference carries no version: the version it binds comes from the `dependencies` entry of the referring package (spec 2.4 §结构标识符与 ModuleReference 文法).
+
+## Providing a Linguist
+
+Implement `wolf::LinguistProvider` and expose it through a `wolf::LinguistProviderPlugin`. The provider owns all contract-specific behavior, including import options, execution factories, validators and spec extensions:
+
+```cpp
+class MyPlugin : public wolf::LinguistProviderPlugin {
+public:
+    srt::Expected<std::unique_ptr<srt::ContribInterpreter>>
+        create(const srt::ContribContractTriplet &triplet) override;
+};
+STDC_EXPORT_PLUGIN(MyPlugin)
+```
+
+The bundled implementation is `src/plugins/linguistproviders/wolflinguist`: `WolfLinguistProvider` supports `org.openvpi.wolf.linguist.WolfLinguist` Level 1, variant `wolf`. wolf registers the category and defines the provider abstraction, but creates no Level 1 runtime object itself. A host reads a declaration with `package->contribution("linguist", "mandarin")->as<wolf::LinguistSpec>()`.
+
+## Linking, not Loading
+
+A `SynthUnit` collects the registered categories once, when it is constructed. wolf registers `linguist` before `main`, so every unit built afterwards has it. A plugin cannot do the same: plugins load through a unit, after that unit has collected its categories. Linking alone is not sufficient either: a linker that drops unreferenced libraries (`--as-needed`, and the MSVC linker for import libraries) removes wolf from a host that uses only the category, so such a host calls `wolf::linkLinguistCategory()` once before it constructs a unit. The function body is empty, and the reference keeps the library on the link line.
+
+## Using wolf from a Host
+
+A package can contribute three kinds of things: `singer` and `inference` come with synthrt, and `linguist` comes with wolf. wolf defines the `linguist` contract, while the G2P, S2P and Onset contracts are specified in [docs/LinguistInferenceContract.md](docs/LinguistInferenceContract.md).
 
 ```cmake
 cmake_minimum_required(VERSION 3.19)
-
 project(example)
-
 find_package(synthrt-wolf CONFIG REQUIRED)
 add_executable(example main.cpp)
 target_link_libraries(example synthrt::wolf)
 ```
 
-Linking wolf is what registers the category, so an executable that only wants linguist contributions available still links it directly rather than relying on a transitive dependency being pulled in.
+A host constructs a `SynthUnit`, passes the package search path to `SynthUnit::setPackagePaths`, passes the `linguistproviders` and `inferenceinterpreters` plugin directories to `SynthUnit::setPluginPaths`, loads packages, and reads a singer's pipeline extension with `WolfPipelineExtension::from(singerSpec)`. `wolf::LinguistSession` wraps the same unit with a catalog, readiness states and an executive pool. Linking wolf is what registers the category, so an executable that wants only linguist contributions available still links it directly rather than relying on a transitive dependency.
+
+## Versioning and ABI
+
+The version is the `project(VERSION)` in [CMakeLists.txt](CMakeLists.txt). **No ABI guarantee applies before 1.0.** Most types a host uses are values in public headers (`LanguageStatus`, `LanguageEntry`, `SingerEntry`, `SingerRef` and every payload under `Api/`): a new field changes their size, a new virtual function changes the vtable of a contract interface such as `WolfPipelineExtension`, and mixing objects compiled against two versions of these headers is undefined behavior rather than a link error, so it produces no diagnostic.
+
+A host must be rebuilt whenever the version changes, because every ABI-breaking change raises the version in the same commit. The installed CMake package uses `AnyNewerVersion` compatibility, so a versioned `find_package(synthrt-wolf)` accepts newer versions and does not detect the rebuild. `wolf::LinguistSession` and `wolf::CancelToken` are held behind a pimpl, so their layout is stable. The public headers are those under `Api/`, `Linguist/`, `Session/` and `Support/`, plus the root header `wolf/wolf_global.h`; the helpers that the plugins share under `src/util` are compiled with hidden visibility, are not installed and are exported by no binary, so a provider built outside this repository depends only on the installed headers and on synthrt.
+
+## Documentation
+
+[docs/LinguistArchitecture.md](docs/LinguistArchitecture.md) is the index of the language domain and holds the complete document map, the single authoritative list; the Chinese version of this file is [docs/README.zh_CN.md](docs/README.zh_CN.md). Entry points:
+
+- [docs/LinguistDomainContract.md](docs/LinguistDomainContract.md): language identity, the Level 1 composition and the singer language mapping.
+- [docs/LinguistRuntime.md](docs/LinguistRuntime.md): assembly, tasks, cancellation, failure semantics and host integration.
+- [docs/LinguistVariants.md](docs/LinguistVariants.md) and [docs/LinguistDistribution.md](docs/LinguistDistribution.md): the variant surface, packages, versions and the ports.
+- [docs/Status.md](docs/Status.md): current state, verification records and open items.
+
+## License and Contributions
+
+wolf is licensed under the Apache License 2.0, see [LICENSE](LICENSE). Commits are one line each, in English, with no AI attribution. Development conventions, including where design records belong, are in [AGENTS.md](AGENTS.md). Design decisions are recorded with A numbers in [docs/LinguistDecisions.md](docs/LinguistDecisions.md), and the upstream specification is spec 2.4 in the synthrt repository (`docs/ds-spec-2.4.md`), of which this repository keeps no copy.
