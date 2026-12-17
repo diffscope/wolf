@@ -249,8 +249,10 @@ def main():
         "level": 1,
         "variant": "stub",
         "name": "Voicebank Fixture",
-        "languages": languages,
-        "defaultLanguage": "cmn",
+        "exports": {
+            "languages": languages,
+            "defaultLanguage": "cmn",
+        },
         "imports": [
             {"role": f"lang/{language}",
              "ref": f":linguist/{language}-{LANGUAGES[language]['scheme']}"}

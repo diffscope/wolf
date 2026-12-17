@@ -130,6 +130,27 @@ class Lint(unittest.TestCase):
         result = lint(FIXTURES / "singer-ok")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_a_singer_language_map_belongs_in_exports(self):
+        """The loader reads the language map from the singer exports. A map at the declaration root
+        or in configuration is ignored by the loader, so the lint rejects it."""
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "singer"
+            (root / "singers" / "s").mkdir(parents=True)
+            (root / "desc.json").write_text(json.dumps({
+                "$version": "1.0", "id": "wolf/test-singer-map", "version": "1.0.0.0",
+                "runtimeLevel": 1,
+                "contributions": {
+                    "singer": [{"id": "s", "path": "./singers/s/singer.json"}],
+                }}))
+            (root / "singers" / "s" / "singer.json").write_text(json.dumps({
+                "interface": "org.openvpi.wolf.test.Singer", "level": 1, "variant": "stub",
+                "languages": {"cmn": "lang/a"}, "defaultLanguage": "cmn",
+                "imports": [{"role": "lang/a", "ref": ":linguist/x"}]}))
+            result = lint(root)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("languages belongs in exports", result.stdout)
+            self.assertIn("defaultLanguage belongs in exports", result.stdout)
+
     def test_every_package_the_loader_refuses_is_refused(self):
         """Checks that the lint rejects every package that the loader rejects, if the reason is
         detectable from the declarations."""

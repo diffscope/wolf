@@ -407,27 +407,31 @@ def check_singer_languages(declaration: dict, grammar: IdentityGrammar, where: s
     """Checks the shape that the loader requires of a singer's language map, if the declaration
     has a language map.
 
-    Both fields belong in the declaration root, where the singer category reads them. The loader
-    ignores a map inside configuration, so the lint reports such a map.
+    The language map is part of the DiffSinger singer exports, where the loader reads it. The
+    loader ignores a map at the declaration root or inside configuration, so the lint reports
+    fields in either place.
     """
+    for field in ("languages", "defaultLanguage", "reservedPhonemes"):
+        if field in declaration:
+            errors.append(f"{where}: {field} belongs in exports, not in the declaration root")
     configuration = declaration.get("configuration", {})
-    if isinstance(configuration, dict) and (
-            "languages" in configuration or "defaultLanguage" in configuration):
-        errors.append(f"{where}: languages and defaultLanguage belong in the declaration root, "
-                      "not in configuration")
-    if isinstance(configuration, dict) and "reservedPhonemes" in configuration:
-        errors.append(f"{where}: reservedPhonemes belongs in the declaration root, not in "
-                      "configuration")
-    reserved = declaration.get("reservedPhonemes")
+    if isinstance(configuration, dict):
+        for field in ("languages", "defaultLanguage", "reservedPhonemes"):
+            if field in configuration:
+                errors.append(f"{where}: {field} belongs in exports, not in configuration")
+    exports = declaration.get("exports")
+    if not isinstance(exports, dict):
+        return
+    reserved = exports.get("reservedPhonemes")
     if reserved is not None:
         if (not isinstance(reserved, list) or any(not isinstance(item, str) or not item
                                                   for item in reserved)):
             errors.append(f"{where}: reservedPhonemes must be an array of non-empty strings")
         elif len(set(reserved)) != len(reserved):
             errors.append(f"{where}: reservedPhonemes contains a duplicate token")
-    if "languages" not in declaration:
+    if "languages" not in exports:
         return
-    languages = declaration["languages"]
+    languages = exports["languages"]
     if not isinstance(languages, dict):
         errors.append(f"{where}: languages must map language handles to import roles")
         return
@@ -437,7 +441,7 @@ def check_singer_languages(declaration: dict, grammar: IdentityGrammar, where: s
             errors.append(f"{where}: language handle {handle!r} is not an ISO 639-3 code")
         if not isinstance(role, str) or role not in roles:
             errors.append(f"{where}: language {handle} routes to role {role!r}, which does not exist")
-    default = declaration.get("defaultLanguage")
+    default = exports.get("defaultLanguage")
     if languages and not isinstance(default, str):
         errors.append(f"{where}: a singer that declares languages must declare defaultLanguage")
     elif isinstance(default, str) and default not in languages:
@@ -453,7 +457,8 @@ def check_singer_targets(declaration: dict, directory: Path, packages: PackageSe
     categories loads if no linguist provider is present; the lint rejects such a singer in either
     case. The language of the target is compared if the target is readable.
     """
-    languages = declaration.get("languages")
+    exports = declaration.get("exports")
+    languages = exports.get("languages") if isinstance(exports, dict) else None
     if not isinstance(languages, dict):
         return
     refs = {item.get("role"): item.get("ref") for item in imports_of(declaration)}
@@ -614,7 +619,8 @@ def lint_package(directory: Path, warnings: list) -> None:
         # that lead to a linguist contribution are considered: the other roles of the singer, such
         # as its acoustic and vocoder models, are bound by the singer provider and do not appear
         # in the language map.
-        languages = declaration.get("languages")
+        exports = declaration.get("exports")
+        languages = exports.get("languages") if isinstance(exports, dict) else None
         routed = set(languages.values()) if isinstance(languages, dict) else set()
         for item in declaration.get("imports", []):
             role = item.get("role")
