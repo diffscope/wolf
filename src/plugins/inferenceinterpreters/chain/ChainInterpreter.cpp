@@ -162,7 +162,10 @@ namespace wolf::chain {
             return loaded.take();
         }
 
-        srt::Expected<Step> readVerifyStep(const srt::JsonValue &params, const fs::path &base) {
+        // A disabled verify step still validates its params; \a readResources controls whether the
+        // verifier is created, which compiles its expressions and reads its dictionaries.
+        srt::Expected<Step> readVerifyStep(const srt::JsonValue &params, const fs::path &base,
+                                           bool readResources) {
             Step step;
             step.kind = StepKind::Verify;
             std::vector<VerifyEntry> entries;
@@ -181,15 +184,20 @@ namespace wolf::chain {
                 return srt::Error(srt::Error::InvalidFormat,
                                   "the verify step needs an entries array");
             }
-            auto verifier = Verifier::create(entries, base);
-            if (!verifier) {
-                return verifier.takeError();
+            if (readResources) {
+                auto verifier = Verifier::create(entries, base);
+                if (!verifier) {
+                    return verifier.takeError();
+                }
+                step.verifier = std::make_shared<const Verifier>(verifier.take());
             }
-            step.verifier = std::make_shared<const Verifier>(verifier.take());
             return step;
         }
 
-        srt::Expected<Step> readDictStep(const srt::JsonValue &params, const fs::path &base) {
+        // A disabled dict step still validates its params; \a readResources controls whether the
+        // dictionary file is read.
+        srt::Expected<Step> readDictStep(const srt::JsonValue &params, const fs::path &base,
+                                         bool readResources) {
             Step step;
             step.kind = StepKind::Dict;
             fs::path file;
@@ -207,11 +215,13 @@ namespace wolf::chain {
             if (file.empty()) {
                 return srt::Error(srt::Error::InvalidFormat, "the dict step needs a file");
             }
-            auto dictionary = loadDictionary(file);
-            if (!dictionary) {
-                return dictionary.takeError();
+            if (readResources) {
+                auto dictionary = loadDictionary(file);
+                if (!dictionary) {
+                    return dictionary.takeError();
+                }
+                step.dictionary = dictionary.take();
             }
-            step.dictionary = dictionary.take();
             return step;
         }
 
@@ -356,14 +366,15 @@ namespace wolf::chain {
                 if (kind.empty()) {
                     return srt::Error(srt::Error::InvalidFormat, position + " needs a step type");
                 }
-                // The type of a disabled step is still validated, so that enabling the step later
-                // cannot fail the package because of an unknown type.
+                // Disabled steps still validate their type and params, so that enabling a step
+                // later cannot fail the package because of a typo. The verify and dict steps skip
+                // reading the resources they name.
                 srt::Expected<Step> read = srt::Error(srt::Error::InvalidFormat,
                                                       position + " has an unknown type: " + kind);
                 if (kind == "verify") {
-                    read = enabled ? readVerifyStep(*params, base) : Step{StepKind::Verify};
+                    read = readVerifyStep(*params, base, enabled);
                 } else if (kind == "dict") {
-                    read = enabled ? readDictStep(*params, base) : Step{StepKind::Dict};
+                    read = readDictStep(*params, base, enabled);
                 } else if (kind == "format") {
                     read = readFormatStep(*params);
                 } else if (kind == "model") {

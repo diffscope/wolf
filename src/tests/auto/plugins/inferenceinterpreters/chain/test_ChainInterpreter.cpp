@@ -601,6 +601,74 @@ BOOST_AUTO_TEST_CASE(test_ChainInterpreter_RejectsVerifyWithoutEntries) {
     fs::remove_all(root);
 }
 
+// A disabled step still validates its type and params, so an unknown parameter key is rejected
+// and the required keys are enforced. A disabled verify or dict step does not read the resources it
+// names, so a missing dictionary file is not an error.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_ChecksParamsOfDisabledSteps) {
+    const auto root = fs::temp_directory_path() / "wolf-chain-disabled-steps";
+    fs::remove_all(root);
+    fs::create_directories(root / "inferences" / "g2p");
+    std::ofstream(root / "desc.json") << R"({
+    "$version": "1.0",
+    "id": "wolf/test-chain-disabled-steps",
+    "version": "1.0.0.0",
+    "runtimeLevel": 1,
+    "contributions": { "inference": [ { "id": "g2p", "path": "./inferences/g2p/inference.json" } ] }
+})";
+
+    const auto refusal = [&](const std::string &steps) -> std::string {
+        std::ofstream(root / "inferences" / "g2p" / "inference.json")
+            << R"({
+    "interface": "org.openvpi.wolf.inference.G2P",
+    "level": 1,
+    "variant": "pipe-chain",
+    "configuration": {
+        "formatVersion": 1,
+        "steps": [ )" << steps << R"( ]
+    }
+})";
+        srt::SynthUnit unit;
+        unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+        auto handle = unit.openPackage(root, srt::SynthUnit::Load);
+        return handle ? std::string{} : handle.error().toString();
+    };
+
+    const auto verifyUnknown = refusal(
+        R"({ "step": "verify", "enabled": false, "params": { "entries": [], "bogus": 1 } })");
+    BOOST_CHECK_MESSAGE(
+        verifyUnknown.find("unknown verify step parameter: bogus") != std::string::npos,
+        verifyUnknown);
+
+    const auto dictUnknown = refusal(R"(
+        { "step": "dict", "enabled": false, "params": {
+            "file": "./missing.tsv", "bogus": 1 } })");
+    BOOST_CHECK_MESSAGE(
+        dictUnknown.find("unknown dict step parameter: bogus") != std::string::npos, dictUnknown);
+
+    const auto verifyMissing = refusal(R"({ "step": "verify", "enabled": false, "params": {} })");
+    BOOST_CHECK_MESSAGE(verifyMissing.find("verify step needs") != std::string::npos,
+                        verifyMissing);
+
+    const auto dictMissing = refusal(R"({ "step": "dict", "enabled": false, "params": {} })");
+    BOOST_CHECK_MESSAGE(dictMissing.find("dict step needs a file") != std::string::npos,
+                        dictMissing);
+
+    // The resource is not read, so a disabled dict step may name a file that is absent.
+    const auto dictResource = refusal(
+        R"({ "step": "dict", "enabled": false, "params": { "file": "./missing.tsv" } })");
+    BOOST_CHECK_MESSAGE(dictResource.empty(),
+                        "a disabled dict step must not read its file: " + dictResource);
+
+    // The dictionary entries of a disabled verify step are not read either.
+    const auto verifyResource = refusal(R"(
+        { "step": "verify", "enabled": false, "params": { "entries": [
+            { "type": "dict", "value": ["./missing.tsv"], "mode": "copy" } ] } })");
+    BOOST_CHECK_MESSAGE(verifyResource.empty(),
+                        "a disabled verify step must not read its dictionary: " + verifyResource);
+
+    fs::remove_all(root);
+}
+
 // An empty verify list is an explicit request to classify every word as Copy. The step is
 // therefore valid, unlike a verify step that omits entries entirely.
 BOOST_AUTO_TEST_CASE(test_ChainInterpreter_AcceptsEmptyVerifyEntriesAndCopiesEveryWord) {

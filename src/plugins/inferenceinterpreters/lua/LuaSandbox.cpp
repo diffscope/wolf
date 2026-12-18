@@ -143,7 +143,7 @@ namespace wolf::lua {
                     lua_pushnil(state);
                     return 1;
                 }
-            } else {
+            } else if (wanted < 0) {
                 while (wanted < 0 && index > 0) {
                     --index;
                     while (index > 0 && isContinuation(index)) {
@@ -154,6 +154,12 @@ namespace wolf::lua {
                 if (wanted < 0) {
                     lua_pushnil(state);
                     return 1;
+                }
+            } else {
+                // n == 0 resolves to the start of the character that contains the byte at
+                // position i, as the standard library does.
+                while (index > 0 && isContinuation(index)) {
+                    --index;
                 }
             }
             lua_pushinteger(state, static_cast<lua_Integer>(index + 1));

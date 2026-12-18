@@ -170,6 +170,21 @@ BOOST_AUTO_TEST_CASE(test_S2pInterpreter_RejectsMalformedTables) {
     }
 }
 
+// The target column of a mapping names exactly one phoneme, so a value with spaces is rejected at
+// load even when the spaces are only leading or trailing.
+BOOST_AUTO_TEST_CASE(test_S2pInterpreter_RejectsMappingTargetsWithSpaces) {
+    int index = 0;
+    for (const auto &content : {"a\t A \n", "a\tA \n", "a\t A\n", "a\tA B\n"}) {
+        srt::SynthUnit unit;
+        auto handle =
+            load(unit, writePackage("mapping-space-" + std::to_string(index++), "mapping",
+                                    R"({ "file": "table.tsv" })", content));
+        BOOST_REQUIRE_MESSAGE(!handle, std::string("should have been rejected: ") + content);
+        const auto message = handle.error().toString();
+        BOOST_CHECK_MESSAGE(message.find("exactly one phoneme") != std::string::npos, message);
+    }
+}
+
 // A misspelled key is rejected rather than ignored, so it cannot silently leave a default in
 // place.
 BOOST_AUTO_TEST_CASE(test_S2pInterpreter_RejectsUnknownConfigurationKey) {

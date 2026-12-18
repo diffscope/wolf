@@ -114,9 +114,10 @@ namespace wolf::s2p {
             if (!columns) {
                 return columns.takeError();
             }
-            // The target column names one phoneme. A multi phoneme value would be stored as a
-            // single element and reach the caller with its separators intact.
-            if (splitPronunciation(columns->second).size() != 1) {
+            // The target column names exactly one phoneme. Space is the reserved delimiter of the
+            // pronunciation layer, so a value containing a space is a sequence of phonemes and
+            // would reach the caller as one element with its separators intact.
+            if (columns->second.find(' ') != std::string_view::npos) {
                 return parseError(path, number, "the target column must hold exactly one phoneme");
             }
             if (!table.m_entries.emplace(std::string(columns->first), std::string(columns->second))

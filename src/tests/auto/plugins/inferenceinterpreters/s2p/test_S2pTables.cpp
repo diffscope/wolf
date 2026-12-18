@@ -61,3 +61,22 @@ BOOST_AUTO_TEST_CASE(malformed_tables_fail_as_a_whole) {
         BOOST_CHECK(dictionary.error().code() == srt::Error::InvalidFormat);
     }
 }
+
+// Space is the reserved delimiter of the pronunciation layer, so the target column of a mapping
+// holds exactly one phoneme only when it contains no space. Accepting leading or trailing spaces
+// would return the column unchanged as one element.
+BOOST_AUTO_TEST_CASE(mapping_target_column_rejects_spaces) {
+    TemporaryDirectory temporary;
+    int index = 0;
+    for (const auto &content : {"x\t a \n", "x\ta \n", "x\t a\n", "x\ta b\n"}) {
+        const auto path = temporary.write("map-" + std::to_string(index++), content);
+        auto mapping = wolf::s2p::MappingTable::load(path);
+        BOOST_REQUIRE(!mapping);
+        BOOST_CHECK(mapping.error().code() == srt::Error::InvalidFormat);
+        BOOST_CHECK(mapping.error().message().find("exactly one phoneme") != std::string::npos);
+    }
+
+    auto valid = wolf::s2p::MappingTable::load(temporary.write("map-valid", "x\tY\n"));
+    BOOST_REQUIRE(valid);
+    BOOST_CHECK(valid.value().convert("x") == std::vector<std::string>({"Y"}));
+}

@@ -188,6 +188,30 @@ end
     BOOST_CHECK_EQUAL(phonemes[3], "3");
 }
 
+// utf8.offset with n == 0 resolves to the start of the character that contains the byte at
+// position i, as the standard library does. A continuation byte therefore steps back to its
+// leading byte.
+BOOST_AUTO_TEST_CASE(test_LuaInterpreters_Utf8OffsetResolvesCharacterStarts) {
+    srt::SynthUnit unit;
+    auto handle = load(unit, writePackage("utf8-offset", "S2P", R"(
+function s2p(pronunciation)
+    local out = {}
+    for position = 1, #pronunciation + 1 do
+        out[#out + 1] = tostring(utf8.offset(pronunciation, 0, position))
+    end
+    return out
+end
+)"));
+    if (!handle) {
+        BOOST_FAIL("the script should have loaded: " + handle.error().toString());
+    }
+    // One ASCII byte, a three-byte character, and a two-byte character, for six bytes in all.
+    const auto phonemes = convert(*handle, "a\xE4\xB8\xAD\xC3\xA9");
+    BOOST_REQUIRE_EQUAL(phonemes.size(), 7u);
+    const std::vector<std::string> expected = {"1", "2", "2", "2", "5", "5", "7"};
+    BOOST_CHECK(phonemes == expected);
+}
+
 // The iterator of the utf8 library stands in for the standard one, so a position the script hands
 // it must be handled the way the standard library handles it: a position at or before the start
 // restarts the iteration, and a position past the text ends it. The decoder must clamp a negative
