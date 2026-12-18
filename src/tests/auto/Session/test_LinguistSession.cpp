@@ -575,6 +575,11 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_RefusesAnAmbiguousSinger) {
         BOOST_CHECK_EQUAL((*result)->words[0].pronunciation, "1");
     }
 
+    // An empty version must not act as a wildcard and release both versions; it is ignored while
+    // the catalog holds several versions of the singer.
+    session.release(unversioned);
+    BOOST_CHECK(session.probe(refOf(first, "s"), "zxx").readiness == wolf::Readiness::Ready);
+    BOOST_CHECK(session.probe(refOf(second, "s"), "zxx").readiness == wolf::Readiness::Ready);
     // Releasing one version leaves the other warm, which is the benefit of keying on the version.
     session.release(refOf(first, "s"));
     BOOST_CHECK(session.probe(refOf(first, "s"), "zxx").readiness == wolf::Readiness::Cold);
@@ -753,18 +758,15 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsTheOnsetLayerAsTheDeepestLayer)
     BOOST_CHECK((*result)->words[0].onsets[0]);
 }
 
-// The layer query answers from the declaration even when the session cannot use the composition.
+// The layer query answers from the declaration even when coverage of the language inventory is
+// zero.
 //
-// This pins the wording of LanguageStatus::hasSeparatePronunciationLayer: it describes the shape
-// that the composition declares, so a declared language keeps its value when routing turns it
-// unavailable after the declaration has been read. The coverage verdict of probe() is made after
-// describeCoverage() has filled the status in, so an unusable status still carries that value.
-//
-// The voicebank fixture supplies the real resources: cmn reaches phonemes through an S2P member
-// that reads a dictionary, so its pronunciation is a layer of its own, and the language declares a
-// phoneme list. A singer with one phoneme that the language does not declare covers none of them,
-// which is the one coverage outcome the session turns into Unavailable.
-BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsTheDeclaredShapeOfAnUnroutableLanguage) {
+// The voicebank fixture reaches phonemes through an S2P dictionary, so its pronunciation is a
+// layer of its own. Its linguist declares openSet because its G2P chain ends in an unbounded
+// fallback, and a singer with one unrelated phoneme therefore covers none of the declared lower
+// bound. That zero is a Lower ratio, which the session reports without turning the route
+// Unavailable; the host decides whether such a route is usable.
+BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsTheDeclaredShapeWhenOpenSetCoverageIsZero) {
     const auto voicebank = wolf::test::voicebankRoot();
     if (!fs::is_directory(voicebank / "wolf-voicebank-zh")) {
         wolf::test::skip("no voicebank fixture; set WOLF_VOICEBANK_FIXTURE_SOURCE");
@@ -793,6 +795,7 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsTheDeclaredShapeOfAnUnroutableL
                      [](const wolf::LanguageEntry &item) { return item.handle == "cmn"; });
     BOOST_REQUIRE(declared != entry->languages.end());
     BOOST_REQUIRE(!declared->phonemes.empty());
+    BOOST_REQUIRE(declared->openSet);
     std::string unsingable = "none";
     while (std::find(declared->phonemes.begin(), declared->phonemes.end(), unsingable) !=
            declared->phonemes.end()) {
@@ -801,11 +804,11 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsTheDeclaredShapeOfAnUnroutableL
     session.setSingerPhonemes(singer, {unsingable});
 
     const auto status = session.probe(singer, "cmn");
-    BOOST_REQUIRE(status.readiness == wolf::Readiness::Unavailable);
-    // The composition declares a separate layer, and becoming unusable does not clear the value.
+    BOOST_CHECK(status.coverageKind == wolf::LanguageStatus::CoverageKind::Lower);
+    BOOST_CHECK_EQUAL(status.coverage, 0.0);
+    BOOST_CHECK(status.readiness == wolf::Readiness::Cold);
+    // The composition declares a separate layer, and zero coverage does not clear the value.
     BOOST_CHECK(status.hasSeparatePronunciationLayer);
-    // The verdict comes from coverage, not from an undeclared language.
-    BOOST_CHECK_MESSAGE(status.reason.find("sings none of") != std::string::npos, status.reason);
 }
 
 // The layer query answers from the declaration, before any conversion and for a language whose S2P

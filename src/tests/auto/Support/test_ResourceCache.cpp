@@ -40,6 +40,12 @@ namespace wolf {
             return impl.entries.size();
         }
 
+        static std::size_t stampCount() {
+            auto &impl = *ResourceCache::instance()._impl;
+            std::shared_lock lock(impl.mutex);
+            return impl.stamps.size();
+        }
+
         // Discards every live entry and the path memo, so that each case starts from an empty
         // cache.
         static void clear() {
@@ -206,6 +212,35 @@ BOOST_AUTO_TEST_CASE(test_ResourceCache_ReclaimsDeadEntries) {
     BOOST_CHECK_EQUAL(Probe::parseCount(), static_cast<std::size_t>(COUNT));
     BOOST_CHECK_MESSAGE(Probe::entryCount() < static_cast<std::size_t>(COUNT),
                         "the index kept every dead entry: " + std::to_string(Probe::entryCount()));
+    Probe::clear();
+}
+
+// Equal content read through many paths shares the parse, so no insertion reaches the sweep that
+// clears the path memo. The memo must therefore enforce its bound when it records a new path.
+BOOST_AUTO_TEST_CASE(test_ResourceCache_BoundsThePathMemo) {
+    Probe::clear();
+
+    constexpr int COUNT = 600;
+    std::vector<fs::path> written;
+    std::vector<std::shared_ptr<const Parsed>> held;
+    for (int i = 0; i < COUNT; ++i) {
+        const auto path = writeTemp("stamp-" + std::to_string(i) + ".txt", "same content\n");
+        written.push_back(path);
+        auto value = acquire(path, "dict-tsv");
+        BOOST_REQUIRE(value);
+        // Keep one holder alive so the content entry stays live and every later path is a content
+        // hit instead of a fresh parse.
+        held.push_back(value.take());
+    }
+    held.clear();
+    for (const auto &path : written) {
+        fs::remove(path);
+    }
+
+    BOOST_TEST_MESSAGE("entries=" << Probe::entryCount() << " stamps=" << Probe::stampCount()
+                                  << " parses=" << Probe::parseCount());
+    BOOST_CHECK_EQUAL(Probe::parseCount(), 1u);
+    BOOST_CHECK_LT(Probe::stampCount(), static_cast<std::size_t>(COUNT));
     Probe::clear();
 }
 

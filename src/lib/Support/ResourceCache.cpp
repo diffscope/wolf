@@ -138,6 +138,11 @@ namespace wolf {
             // rather than only when a parse settles, because the content may already be cached
             // under another path, and this call would then return without settling.
             std::unique_lock lock(_impl->mutex);
+            if (_impl->stamps.size() >= Impl::SWEEP_THRESHOLD) {
+                // Equal content at many paths would otherwise grow the memo forever: the sweep
+                // is driven by parse insertions, and a content hit never inserts an entry.
+                _impl->stamps.clear();
+            }
             _impl->stamps[resolved] = {stat->first, stat->second, digest};
         }
 

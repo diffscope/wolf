@@ -304,6 +304,13 @@ namespace wolf {
             s2pPositions.push_back(i);
         }
 
+        if (s2pInput.pronunciations.empty()) {
+            // Every word already carries its phoneme layer or needs no S2P stage. Do not create
+            // the member, because its absence is a valid shallow composition and creating it can
+            // only fail a batch that does not need it.
+            return result;
+        }
+
         auto phonemeStage = s2p();
         if (!phonemeStage) {
             return phonemeStage.takeError();
@@ -315,22 +322,20 @@ namespace wolf {
             return result;
         }
 
-        if (!s2pInput.pronunciations.empty()) {
-            auto converted = runStage(**phonemeStage, s2pInput);
-            if (!converted) {
-                return converted.takeError();
-            }
-            if (*converted == nullptr) {
-                return result;
-            }
-            auto phonemes = converted.take();
-            if (auto sized = checkBatchSize(phonemes->phonemes.size(), s2pPositions.size(), "s2p");
-                !sized && !stopRequested()) {
-                return sized.takeError();
-            }
-            for (std::size_t i = 0; i < s2pPositions.size() && i < phonemes->phonemes.size(); ++i) {
-                result->words[s2pPositions[i]].phonemes = phonemes->phonemes[i];
-            }
+        auto converted = runStage(**phonemeStage, s2pInput);
+        if (!converted) {
+            return converted.takeError();
+        }
+        if (*converted == nullptr) {
+            return result;
+        }
+        auto phonemes = converted.take();
+        if (auto sized = checkBatchSize(phonemes->phonemes.size(), s2pPositions.size(), "s2p");
+            !sized && !stopRequested()) {
+            return sized.takeError();
+        }
+        for (std::size_t i = 0; i < s2pPositions.size() && i < phonemes->phonemes.size(); ++i) {
+            result->words[s2pPositions[i]].phonemes = phonemes->phonemes[i];
         }
 
         if (input.depth == LinguistApi::Depth::Phonemes || stopRequested()) {
@@ -340,11 +345,6 @@ namespace wolf {
         // Pass three: onsets. A composition without an onset member is not an error. Every
         // position is marked as not an onset, which is the result that the contract specifies
         // for an uncovered position.
-        auto marker = onset();
-        if (!marker) {
-            return marker.takeError();
-        }
-
         OnsetApi::StartInput onsetInput;
         std::vector<std::size_t> onsetPositions;
         for (std::size_t i = 0; i < result->words.size(); ++i) {
@@ -353,6 +353,17 @@ namespace wolf {
             }
             onsetInput.phonemes.push_back(result->words[i].phonemes);
             onsetPositions.push_back(i);
+        }
+
+        if (onsetInput.phonemes.empty()) {
+            // Every word is locked and already carries its onset layer. Creating the member here
+            // would only introduce a failure path for a batch that needs no onset stage.
+            return result;
+        }
+
+        auto marker = onset();
+        if (!marker) {
+            return marker.takeError();
         }
 
         if (*marker && !onsetInput.phonemes.empty()) {

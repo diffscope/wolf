@@ -266,6 +266,9 @@ namespace wolf {
         srt::SynthUnit &unit;
 
         mutable std::mutex mutex;
+        // Serializes refreshes so that a scan that started earlier cannot publish after a newer
+        // scan completed. The scan and publication still use mutex for the catalog state itself.
+        std::mutex refreshMutex;
         std::shared_ptr<const LinguistCatalog> catalog = std::make_shared<LinguistCatalog>();
 
         // Singers that the last scan excluded from the catalog although they declare languages.
@@ -595,6 +598,10 @@ namespace wolf {
             SlotPtr slot;
             std::unique_ptr<LinguistApi::Executive> executive;
             std::pair<SingerKey, std::string> cacheKey;
+            // The marker set is captured with the catalog entry under the acquisition lock.
+            // Reading it again later would observe a newer catalog after a refresh and could
+            // drop the markers that the singer declared.
+            std::vector<std::string> markers;
         };
 
         // Acquires an executive. warm() and convert() share this single acquisition path.
@@ -607,6 +614,7 @@ namespace wolf {
         srt::Expected<Lease> acquire(const SingerRef &singer, std::string_view language) {
             SlotPtr slot;
             std::pair<SingerKey, std::string> cacheKey;
+            std::vector<std::string> markers;
             {
                 std::lock_guard<std::mutex> guard(mutex);
                 bool ambiguous = false;
@@ -627,6 +635,7 @@ namespace wolf {
                     return srt::Error(srt::Error::InvalidArgument,
                                       "this singer does not declare " + std::string(language));
                 }
+                markers = entry->reservedMarkers.empty() ? reserved : entry->reservedMarkers;
 
                 cacheKey = std::make_pair(keyOf(*entry), std::string(language));
                 if (const auto failure = failed.find(cacheKey); failure != failed.end()) {
@@ -642,7 +651,7 @@ namespace wolf {
 
                 if (auto pooled = takeIdle(slot, language)) {
                     warmed.insert(cacheKey);
-                    return Lease{slot, std::move(pooled), cacheKey};
+                    return Lease{slot, std::move(pooled), cacheKey, std::move(markers)};
                 }
                 // takeIdle reserved the lease although it returned no executive, so the slot
                 // survives the creation below even if a refresh occurs during it.
@@ -663,18 +672,7 @@ namespace wolf {
                     warmed.insert(cacheKey);
                 }
             }
-            return Lease{slot, built.take(), cacheKey};
-        }
-
-        // Returns the marker set that applies to one singer. The caller holds the lock.
-        std::vector<std::string> reservedFor(const SingerRef &singer) const {
-            bool ambiguous = false;
-            if (const auto entry = catalog->find(singer, ambiguous)) {
-                if (!entry->reservedMarkers.empty()) {
-                    return entry->reservedMarkers;
-                }
-            }
-            return reserved;
+            return Lease{slot, built.take(), cacheKey, std::move(markers)};
         }
 
         static bool isReserved(const std::vector<std::string> &markers, const std::string &lyric) {
@@ -689,6 +687,7 @@ namespace wolf {
     LinguistSession::~LinguistSession() = default;
 
     void LinguistSession::refresh() {
+        std::lock_guard<std::mutex> refreshGuard(m_impl->refreshMutex);
         auto scanned = m_impl->scan();
         const auto &built = scanned.catalog;
         // Removed under the lock and destroyed after the lock is released, for the reason stated
@@ -732,19 +731,47 @@ namespace wolf {
     }
 
     void LinguistSession::release(const SingerRef &singer) {
-        // Both loops share one predicate, because they must apply the same test. An earlier
-        // implementation omitted the version from the readiness sweep, and releasing one version
-        // of a voicebank then silently reported the other version as Cold.
-        const auto names = [&](const SingerKey &key) {
+        const auto sameName = [&](const SingerKey &key) {
             return key.packageId == singer.locator.packageId() &&
-                   key.contributionId == singer.locator.contributionId() &&
-                   (singer.version.isEmpty() || key.version == singer.version.toString());
+                   key.contributionId == singer.locator.contributionId();
         };
 
         // Destroyed after the lock is released, as in refresh().
         std::vector<SlotPtr> dropped;
         {
             std::lock_guard<std::mutex> guard(m_impl->mutex);
+            // An empty version names the singer only when the catalog holds exactly one version
+            // of it. Treating an empty version as a wildcard would silently release several
+            // installed versions, while the SingerRef rule refuses to choose among them.
+            std::string targetVersion = singer.version.toString();
+            if (singer.version.isEmpty()) {
+                std::string onlyVersion;
+                std::size_t matches = 0;
+                for (const auto &entry : m_impl->catalog->singers()) {
+                    const auto key = keyOf(entry);
+                    if (!sameName(key)) {
+                        continue;
+                    }
+                    if (matches == 0) {
+                        onlyVersion = key.version;
+                    }
+                    ++matches;
+                }
+                if (matches != 1) {
+                    logCategory().srtWarning(
+                        "release ignored for %1: %2", singer.locator.toString(),
+                        matches == 0 ? "no such singer in the current catalog"
+                                     : "several versions of this singer are loaded; name one");
+                    return;
+                }
+                targetVersion = std::move(onlyVersion);
+            }
+            // Both loops share one predicate, because they must apply the same test. An earlier
+            // implementation omitted the version from the readiness sweep, and releasing one
+            // version of a voicebank then silently reported the other version as Cold.
+            const auto names = [&](const SingerKey &key) {
+                return sameName(key) && key.version == targetVersion;
+            };
             for (auto it = m_impl->slots.begin(); it != m_impl->slots.end();) {
                 if (!names(it->first)) {
                     ++it;
@@ -886,13 +913,9 @@ namespace wolf {
         auto executive = std::move(leased->executive);
 
         // Reserved markers are intercepted before dispatch, and the session therefore produces
-        // their output itself. This prevents SP from reaching an S2P dictionary. The set is the
-        // set of the singer if the singer declares one.
-        std::vector<std::string> markers;
-        {
-            std::lock_guard<std::mutex> guard(m_impl->mutex);
-            markers = m_impl->reservedFor(singer);
-        }
+        // their output itself. This prevents SP from reaching an S2P dictionary. The set was
+        // captured with the catalog entry in acquire().
+        const auto &markers = leased->markers;
         LinguistApi::ConvertInput forwarded;
         forwarded.depth = input.depth;
         std::vector<std::size_t> positions;
@@ -974,11 +997,8 @@ namespace wolf {
         // A batch with a different word count would assign every later word to the wrong
         // position, and it is therefore rejected. A stopped conversion may legitimately return
         // fewer words, so the count is only a fault when the run was not stopped.
-        if ((*converted)->words.size() != positions.size()) {
-            if (token.cancelled()) {
-                m_impl->giveBack(slot, std::string(language), std::move(executive), false);
-                return result;
-            }
+        const auto returned = (*converted)->words.size();
+        if (returned != positions.size() && !token.cancelled()) {
             // A module that returns a wrong count is a fault of the route rather than of the words,
             // so it is remembered like any other failure of the whole batch. The executive is not
             // reused either, because a module that returned a wrong count once is likely to repeat
@@ -990,7 +1010,11 @@ namespace wolf {
                                   std::move(executive));
             return error;
         }
-        for (std::size_t slotIndex = 0; slotIndex < positions.size(); ++slotIndex) {
+        // A stopped conversion may return only a prefix. Copy every word that it did return, so
+        // that the completed prefix is not discarded; the remaining positions keep their default
+        // unconverted shape.
+        const auto copied = std::min(returned, positions.size());
+        for (std::size_t slotIndex = 0; slotIndex < copied; ++slotIndex) {
             result->words[positions[slotIndex]] = std::move((*converted)->words[slotIndex]);
         }
         m_impl->giveBack(slot, std::string(language), std::move(executive), reusable);
