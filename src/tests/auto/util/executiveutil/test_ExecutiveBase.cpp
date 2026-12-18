@@ -97,6 +97,33 @@ BOOST_AUTO_TEST_CASE(stop_while_idle_does_not_cancel_the_next_run) {
     BOOST_CHECK_EQUAL(executive.settled, 1);
 }
 
+// A session enrols an executive before it calls start(). A stop request that arrives in that
+// interval applies to the batch that is about to start, even though the task is still idle. The
+// claim keeps the idle-stop rule above intact: an unclaimed stop does not cancel the next run.
+BOOST_AUTO_TEST_CASE(stop_after_claim_before_start_cancels_that_run) {
+    Executive executive;
+    BOOST_CHECK(executive.state() == srt::ITask::Idle);
+    executive.claimStart();
+    BOOST_REQUIRE(executive.stop());
+    BOOST_CHECK_EQUAL(executive.stops, 0);
+
+    Input input;
+    auto result = executive.start(input);
+    BOOST_REQUIRE(result);
+    BOOST_CHECK(result.value()->stopped);
+    BOOST_CHECK(executive.state() == srt::ITask::Canceled);
+    BOOST_CHECK_EQUAL(executive.stops, 0);
+    BOOST_CHECK_EQUAL(executive.settled, 1);
+    executive.releaseStart();
+
+    // The stop was consumed by the claimed batch, so the next run is not canceled.
+    auto next = executive.start(input);
+    BOOST_REQUIRE(next);
+    BOOST_CHECK(!next.value()->stopped);
+    BOOST_CHECK(executive.state() == srt::ITask::Succeeded);
+    BOOST_CHECK_EQUAL(executive.settled, 2);
+}
+
 BOOST_AUTO_TEST_CASE(stop_during_a_run_is_consumed_after_that_run) {
     Executive executive;
     executive.block = true;

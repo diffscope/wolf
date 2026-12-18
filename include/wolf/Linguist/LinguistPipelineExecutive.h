@@ -14,6 +14,19 @@ namespace wolf {
         explicit LinguistPipelineExecutive(LinguistSpec &spec);
         ~LinguistPipelineExecutive();
 
+        /// Marks the interval in which a session has enrolled this executive for a conversion.
+        ///
+        /// A stop request during that interval must apply to the batch that is about to start,
+        /// even when the executive has not entered the running state yet. Hosts do not call these
+        /// methods directly. A provider that does not implement them keeps the default behavior:
+        /// a stop before the batch starts is ignored.
+        virtual void claimStart() noexcept {
+        }
+
+        /// Ends the interval opened by claimStart().
+        virtual void releaseStart() noexcept {
+        }
+
         inline LinguistSpec &spec() const {
             return *ContribExecutive::spec().as<LinguistSpec>();
         }

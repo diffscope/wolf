@@ -152,6 +152,7 @@ namespace wolf {
             if (cancelled) {
                 return false;
             }
+            executive->claimStart();
             running.insert(executive);
             return true;
         }
@@ -160,9 +161,12 @@ namespace wolf {
         // conversion that holds that executive waits. enrol(), cancelled() and retire() for every
         // other executive proceed.
         void retire(LinguistApi::Executive *executive) {
-            std::unique_lock<std::mutex> lock(mutex);
-            running.erase(executive);
-            stopped.wait(lock, [&] { return stopping.count(executive) == 0; });
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                running.erase(executive);
+                stopped.wait(lock, [&] { return stopping.count(executive) == 0; });
+            }
+            executive->releaseStart();
         }
     };
 

@@ -59,12 +59,32 @@ namespace wolf {
             return m_task.state();
         }
 
+        /// Marks the interval in which a session has enrolled this executive for one batch.
+        ///
+        /// The interval starts before the typed start() is called, so a stop request that arrives
+        /// between enrolment and the task's Running state still reaches runBatch().
+        void claimStart() noexcept {
+            m_startClaimed.store(true, std::memory_order_release);
+        }
+
+        /// Ends the interval opened by claimStart().
+        void releaseStart() noexcept {
+            m_startClaimed.store(false, std::memory_order_release);
+        }
+
     protected:
         srt::Expected<void> quit() override {
-            if (m_task.state() != srt::ITask::Running) {
+            const auto state = m_task.state();
+            if (state != srt::ITask::Running &&
+                !m_startClaimed.load(std::memory_order_acquire)) {
                 return {};
             }
             m_stopRequested = true;
+            if (state != srt::ITask::Running) {
+                // The batch has been enrolled but has not entered its task yet. The stop flag is
+                // consumed at the entry of runBatch(); there is no running task to stop.
+                return {};
+            }
             onStop();
             return m_task.stop();
         }
@@ -113,6 +133,7 @@ namespace wolf {
         }
 
     private:
+        std::atomic_bool m_startClaimed = false;
         std::atomic_bool m_stopRequested = false;
 
         /// Declared last, so that it is destroyed first and its wait completes before the flag is
