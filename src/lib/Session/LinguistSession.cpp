@@ -508,7 +508,14 @@ namespace wolf {
                            std::unique_ptr<LinguistApi::Executive> executive = nullptr) {
             {
                 std::lock_guard<std::mutex> guard(mutex);
-                failed.emplace(cacheKey, error);
+                // A refresh that ran while the old generation was still converting moved its slot
+                // to retiring and cleared the failure cache. The old generation must not write
+                // its failure into the new generation: the new catalog may already hold the
+                // dependency that the old attempt could not find.
+                if (std::any_of(slots.begin(), slots.end(),
+                                [&](const auto &pair) { return pair.second == slot; })) {
+                    failed.emplace(cacheKey, error);
+                }
             }
             giveBack(slot, language, std::move(executive), false);
         }

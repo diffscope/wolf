@@ -982,6 +982,38 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_RemembersABatchFailureUntilRefresh) {
     BOOST_CHECK(rescued.reason.empty());
 }
 
+// A failure of an old generation must not enter the new generation's failure cache. The old
+// conversion is still in flight when refresh() publishes a new catalog; its slot is moved to
+// retiring, and the failure that arrives afterwards must be discarded with that slot. Otherwise
+// the freshly refreshed language is reported Unavailable until a second refresh, even though the
+// new generation never attempted the batch.
+BOOST_AUTO_TEST_CASE(test_LinguistSession_RefreshForgetsAnOldGenerationFailure) {
+    srt::SynthUnit unit;
+    configure(unit);
+    auto package = load(unit, "singer-miscount");
+
+    wolf::LinguistSession session(unit);
+    const auto singer = refOf(package, "s");
+
+    std::atomic<bool> entered{false};
+    std::thread worker([&] {
+        entered = true;
+        (void) session.convert(singer, "nld", Line({"one", "two"}, LinguistApi::Depth::Onsets));
+    });
+    while (!entered.load()) {
+        std::this_thread::yield();
+    }
+    // The miscounting G2P holds for a second before it reports the short batch, so the refresh
+    // below lands while the old generation is still converting.
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    session.refresh();
+    worker.join();
+
+    const auto status = session.probe(singer, "nld");
+    BOOST_CHECK_MESSAGE(status.readiness == wolf::Readiness::Cold, status.reason);
+    BOOST_CHECK(status.reason.empty());
+}
+
 // A per-word failure is a result of the conversion and not a failed route: the batch ran, the
 // words that no stage produced carry their own error, and the language must stay usable.
 //
