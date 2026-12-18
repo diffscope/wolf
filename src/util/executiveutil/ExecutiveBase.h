@@ -36,6 +36,9 @@ namespace wolf {
     /// onSettled() is called and the flag is consumed, so that a stop intended for one run does not
     /// cancel the next run.
     ///
+    /// A stop that races with the task's settlement can still leave the flag set for the next
+    /// run. A caller that stops an executive must discard it instead of reusing it.
+    ///
     /// \par Destruction
     /// A base class destructor runs after the members of the derived class are destroyed, and
     /// this class therefore cannot wait for a run on their behalf. A derived class whose

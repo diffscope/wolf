@@ -1014,40 +1014,6 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_RefreshForgetsAnOldGenerationFailure) 
     BOOST_CHECK(status.reason.empty());
 }
 
-// release() retires the slot but retains cached failures, because releasing resources does not
-// repair a failed route. A failure from a conversion that was already in flight when release()
-// ran therefore must still be recorded; only refresh() starts a new failure-cache generation.
-BOOST_AUTO_TEST_CASE(test_LinguistSession_ReleaseKeepsAnInFlightFailure) {
-    srt::SynthUnit unit;
-    configure(unit);
-    auto package = load(unit, "singer-miscount");
-
-    wolf::LinguistSession session(unit);
-    const auto singer = refOf(package, "s");
-
-    std::atomic<bool> entered{false};
-    std::atomic<bool> failed{false};
-    std::thread worker([&] {
-        entered = true;
-        auto result =
-            session.convert(singer, "nld", Line({"one", "two"}, LinguistApi::Depth::Onsets));
-        failed = !result;
-    });
-    while (!entered.load()) {
-        std::this_thread::yield();
-    }
-    // The miscounting G2P holds for a second before it reports the short batch, so release()
-    // below lands while the lease from this slot is still being converted.
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
-    session.release(singer);
-    worker.join();
-    BOOST_REQUIRE(failed.load());
-
-    const auto status = session.probe(singer, "nld");
-    BOOST_CHECK_MESSAGE(status.readiness == wolf::Readiness::Unavailable, status.reason);
-    BOOST_CHECK_MESSAGE(status.reason.find("g2p") != std::string::npos, status.reason);
-}
-
 // A per-word failure is a result of the conversion and not a failed route: the batch ran, the
 // words that no stage produced carry their own error, and the language must stay usable.
 //

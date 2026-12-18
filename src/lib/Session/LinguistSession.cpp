@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
-#include <cstdint>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -227,10 +226,6 @@ namespace wolf {
             // slot with outstanding conversions remains alive until they return.
             int outstanding = 0;
 
-            // The refresh generation that created this slot. A failure observed by a conversion
-            // from an older generation must not enter the failure cache of the current catalog.
-            std::uint64_t generation = 0;
-
             ~Slot() {
                 // Every executive comes from createOwnedLinguist(), and releasing one detaches it
                 // from the pipeline. The executives are destroyed first, while their pipeline still
@@ -277,10 +272,6 @@ namespace wolf {
         std::vector<UnmountedSinger> unmounted;
 
         std::map<SingerKey, SlotPtr> slots;
-
-        // Incremented by refresh(). release() does not change it, because releasing resources
-        // preserves cached failures; only a refresh starts a new generation of routes.
-        std::uint64_t generation = 0;
 
         // Slots that a refresh replaced while conversions were still using them. Each slot
         // remains until its last lease returns, and no new lease is taken from it.
@@ -478,7 +469,6 @@ namespace wolf {
             auto slot = std::make_shared<Slot>();
             slot->package = *package;
             slot->pipeline = pipeline.take();
-            slot->generation = generation;
             slots.emplace(key, slot);
             return slot;
         }
@@ -522,12 +512,12 @@ namespace wolf {
                            std::unique_ptr<LinguistApi::Executive> executive = nullptr) {
             {
                 std::lock_guard<std::mutex> guard(mutex);
-                // Only a refresh starts a new generation and clears the failure cache. A release
-                // also retires the slot, but keeps cached failures because releasing resources
-                // does not repair a failed route. The generation therefore distinguishes the two
-                // cases: an old-generation failure is dropped after a refresh, while a failure
-                // from a slot that release removed is still recorded.
-                if (slot->generation == generation) {
+                // A refresh or a release retires this slot. A failure that arrives from the
+                // retired slot belongs to resources that are no longer current and must not
+                // populate the cache of a replacement slot. Failures already in the cache stay
+                // there across a release; only refresh clears them.
+                if (std::any_of(slots.begin(), slots.end(),
+                                [&](const auto &pair) { return pair.second == slot; })) {
                     failed.emplace(cacheKey, error);
                 }
             }
@@ -686,7 +676,6 @@ namespace wolf {
             std::lock_guard<std::mutex> guard(m_impl->mutex);
             m_impl->catalog = built;
             m_impl->unmounted = std::move(scanned.unmounted);
-            ++m_impl->generation;
             m_impl->warmed.clear();
             m_impl->failed.clear();
             // A phoneme table survives a refresh only for a singer that the new catalog still
