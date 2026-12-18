@@ -83,6 +83,11 @@ namespace wolf::stub {
             // request reaches the backends of a chain rather than waiting for the batch to end.
             // Zero, which every fixture but that one sets, holds nothing.
             int holdMs = 0;
+
+            // When true, a G2P batch returns an error instead of a result, used to test that a
+            // chain propagates a backend that fails the whole batch rather than converting the
+            // failure into word-level fallbacks.
+            bool failBatch = false;
         };
 
         std::vector<std::string> splitOnSpaces(const std::string &text) {
@@ -99,7 +104,13 @@ namespace wolf::stub {
             : public StubExecutive<G2pApi::Executive, G2pApi::StartInput, G2pApi::Result> {
         public:
             StubG2pExecutive(srt::InferenceSpec &spec, std::size_t dropWords, int holdMs)
-                : ExecutiveBase(spec), m_dropWords(dropWords), m_holdMs(holdMs) {
+                : StubG2pExecutive(spec, dropWords, holdMs, false) {
+            }
+
+            StubG2pExecutive(srt::InferenceSpec &spec, std::size_t dropWords, int holdMs,
+                             bool failBatch)
+                : ExecutiveBase(spec), m_dropWords(dropWords), m_holdMs(holdMs),
+                  m_failBatch(failBatch) {
             }
 
             ~StubG2pExecutive() {
@@ -113,6 +124,10 @@ namespace wolf::stub {
 
         protected:
             Batch runBatch(const G2pApi::StartInput &input) override {
+                if (m_failBatch) {
+                    return srt::Error(srt::Error::FeatureNotSupported,
+                                      "the stub backend fails every batch by configuration");
+                }
                 // The one thing this stub waits for: the hold stands for the work of a model or a
                 // script backend, and a stop request ends it, which is how a caller can tell
                 // whether the request reached this executive at all.
@@ -146,6 +161,7 @@ namespace wolf::stub {
         private:
             std::size_t m_dropWords = 0;
             int m_holdMs = 0;
+            bool m_failBatch = false;
         };
 
         class StubS2pExecutive
@@ -230,6 +246,13 @@ namespace wolf::stub {
                 }
                 result->holdMs = static_cast<int>(it->second.toInt());
             }
+            if (const auto it = object.find("failBatch"); it != object.end()) {
+                if (!it->second.isBool()) {
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "stub failBatch must be a boolean");
+                }
+                result->failBatch = it->second.toBool();
+            }
         }
         return std::unique_ptr<srt::ContribConfiguration>(std::move(result));
     }
@@ -247,7 +270,8 @@ namespace wolf::stub {
         const auto *configuration = static_cast<const StubConfiguration *>(spec.configuration());
         return std::unique_ptr<srt::InferenceExecutive>(
             new StubG2pExecutive(spec, configuration ? configuration->dropWords : 0,
-                                 configuration ? configuration->holdMs : 0));
+                                 configuration ? configuration->holdMs : 0,
+                                 configuration ? configuration->failBatch : false));
     }
 
     // ---------------------------------------------------------------- S2P

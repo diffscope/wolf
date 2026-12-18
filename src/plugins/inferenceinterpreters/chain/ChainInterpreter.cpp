@@ -166,22 +166,20 @@ namespace wolf::chain {
             Step step;
             step.kind = StepKind::Verify;
             std::vector<VerifyEntry> entries;
-            bool hasEntries = false;
             for (const auto &[key, item] : params.toObject()) {
                 if (key != "entries") {
                     return srt::Error(srt::Error::InvalidFormat,
                                       "unknown verify step parameter: " + key);
                 }
-                hasEntries = true;
                 auto read = VerifyEntry::readList(item, "verify entries");
                 if (!read) {
                     return read.takeError();
                 }
                 entries = read.take();
             }
-            if (!hasEntries || entries.empty()) {
+            if (params.toObject().find("entries") == params.toObject().end()) {
                 return srt::Error(srt::Error::InvalidFormat,
-                                  "the verify step needs a non-empty entries array");
+                                  "the verify step needs an entries array");
             }
             auto verifier = Verifier::create(entries, base);
             if (!verifier) {
@@ -529,9 +527,9 @@ namespace wolf::chain {
                 }
 
                 for (const auto &step : m_configuration->steps) {
-                    // Stop requests are checked between steps rather than between words, because
-                    // a step is the unit that either runs completely or does not run, and a
-                    // partial dictionary pass over a batch is neither.
+                    // Stop requests are checked between steps, and model steps also check them
+                    // between chunks. A step that has begun may return the finished prefix
+                    // instead of running to completion.
                     if (stopRequested()) {
                         return collect(words);
                     }
@@ -678,14 +676,14 @@ namespace wolf::chain {
 
             // Converts the eligible words with the backend of \a step.
             //
-            // A backend that cannot be built is an error of the whole batch whenever the step has
-            // work to do: no word can be converted without it, and a fallback step further down
-            // the chain would rewrite such word-level failures into successes, which would hide
-            // that the backend never ran. A batch without an eligible word gives the step nothing
-            // to do, and a missing backend is then no failure at all: every word was settled by an
-            // earlier step, no word depends on this backend, and the batch result is complete
-            // without it. Failures of the words that a running backend reports stay word-level
-            // failures.
+            // A backend that cannot be built or that fails the whole batch is an error of the
+            // whole batch whenever the step has work to do: no word can be converted without it,
+            // and a fallback step further down the chain would rewrite such word-level failures
+            // into successes, which would hide that the backend never ran. A batch without an
+            // eligible word gives the step nothing to do, and a missing backend is then no
+            // failure at all: every word was settled by an earlier step, no word depends on this
+            // backend, and the batch result is complete without it. Failures of the words that a
+            // backend reports in its result stay word-level failures.
             srt::Expected<void> runModel(const Step &step, std::vector<ChainWord> &words) {
                 auto resolved = resolveBackend(step.role);
                 if (!resolved) {
@@ -708,11 +706,16 @@ namespace wolf::chain {
                 // eligible must not act as neighbours.
                 std::vector<std::size_t> run;
                 bool stopped = false;
-                const auto flush = [&] {
+                const auto flush = [&]() -> srt::Expected<void> {
                     if (!run.empty()) {
-                        convertRun(backend, run, words);
+                        auto converted = convertRun(backend, run, words);
                         run.clear();
+                        if (!converted) {
+                            return converted.takeError().withContext(
+                                "the backend of the model step \"" + step.role + "\" failed");
+                        }
                     }
+                    return {};
                 };
                 for (std::size_t i = 0; i < words.size(); ++i) {
                     if (stopRequested()) {
@@ -723,20 +726,27 @@ namespace wolf::chain {
                         run.push_back(i);
                         if (step.batchSize > 0 &&
                             run.size() == static_cast<std::size_t>(step.batchSize)) {
-                            flush();
+                            if (auto converted = flush(); !converted) {
+                                return converted.takeError();
+                            }
                         }
                         continue;
                     }
-                    flush();
+                    if (auto converted = flush(); !converted) {
+                        return converted.takeError();
+                    }
                 }
                 if (!stopped && !stopRequested()) {
-                    flush();
+                    if (auto converted = flush(); !converted) {
+                        return converted.takeError();
+                    }
                 }
                 return {};
             }
 
-            static void convertRun(G2pApi::Executive *backend, const std::vector<std::size_t> &run,
-                                   std::vector<ChainWord> &words) {
+            static srt::Expected<void>
+                convertRun(G2pApi::Executive *backend, const std::vector<std::size_t> &run,
+                           std::vector<ChainWord> &words) {
                 G2pApi::StartInput request;
                 request.lyrics.reserve(run.size());
                 for (const auto index : run) {
@@ -744,10 +754,7 @@ namespace wolf::chain {
                 }
                 auto response = backend->start(request);
                 if (!response) {
-                    for (const auto index : run) {
-                        words[index].error = G2pApi::Error::ModelInferenceFailed;
-                    }
-                    return;
+                    return response.takeError();
                 }
                 const auto result = response.take();
                 const auto available = result->words.size();
@@ -759,7 +766,7 @@ namespace wolf::chain {
                     for (const auto index : run) {
                         words[index].error = G2pApi::Error::ModelInferenceFailed;
                     }
-                    return;
+                    return {};
                 }
                 for (std::size_t i = 0; i < available; ++i) {
                     auto &word = words[run[i]];
@@ -780,6 +787,7 @@ namespace wolf::chain {
                 for (std::size_t i = available; i < run.size(); ++i) {
                     words[run[i]].error = G2pApi::Error::ModelInferenceFailed;
                 }
+                return {};
             }
 
             static void runFallback(const Step &step, std::vector<ChainWord> &words) {

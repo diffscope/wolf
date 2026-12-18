@@ -89,7 +89,7 @@ SingerSpec ──extension──▶ WolfPipelineExecutive
 - **所有权**：子执行体归父执行体所有。宿主可以提前 `delete`，子执行体在析构时先从父执行体的子表中移除。
 - **停止与等待**：框架的 `stop()` 与 `waitForFinished()` 沿监督树递归到子执行体，各层实现只处理自身在飞活动，不得自行递归。执行体在析构时先调 `quit()` 再调 `wait()`，早于其成员销毁，否则批次体可能读到已销毁的成员。
 - 同一 role 允许创建多个子执行体，去重由使用方负责。
-- 包释放时框架对该包的全部执行体执行停止与等待，执行体必须在所属包释放前销毁。
+- 调用方必须在释放包前停止并等待该包的全部执行体；当前 synthrt 发现残留执行体时只报告 fatal，不代为停止。
 
 ## 3. 任务与并发模型
 
@@ -180,7 +180,7 @@ WordOutput { pronunciation, candidates, mode, error, phonemes, onsets, hitStage 
 **条目数与输入数不符**在两个边界上归属不同：
 
 - 子阶段（G2P / S2P / Onset）返回的条目数与请求不符时，语言执行体拒绝整个结果并返回 `InvalidFormat`（批级），唯一例外是停止在途，此时保留已完成的部分（`src/plugins/linguistproviders/wolflinguist/LinguistExecutiveImpl.cpp`）。
-- 链变体的后端条目数与发送数不符时，链把该 run 的词标为 `ModelInferenceFailed`（词级）而不是让整批失败。后端 `Canceled` 时保留已完成的词，只把余下的词标该错误，只有未停止的短答才说明后端违约。后端返回 `Expected` 错误时同样只把该 run 的词标 `ModelInferenceFailed`，其余词继续（`src/plugins/inferenceinterpreters/chain/ChainInterpreter.cpp`）。
+- 链变体的后端 `start()` 返回整批 `Expected` 错误时，链返回该错误并让整批失败，后续 `fallback` 不执行，停止在途时仍优先返回已完成部分。后端条目数与发送数不符仍按词级处理：链把该 run 的词标为 `ModelInferenceFailed`，后端 `Canceled` 时保留已完成的词，只把余下的词标该错误，只有未停止的短答才说明后端违约（`src/plugins/inferenceinterpreters/chain/ChainInterpreter.cpp`）。
 
 **S2P 与 Onset 没有独立的逐词错误通道**。后段无产出表现为该词 `phonemes` 为空且不带 `error`，与「未命中不是失败」一致。空产出的告警由宿主策略决定，实现仍应让真正的异常路径走批级 `Expected`，以便宿主区分正常未命中与异常静默。
 

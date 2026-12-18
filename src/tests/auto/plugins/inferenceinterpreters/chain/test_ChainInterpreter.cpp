@@ -123,7 +123,8 @@ namespace {
     // Writes a chain over a stub-miscount backend for the cases that need a backend that holds
     // or reports a short batch. The package ids are shared by the cases in this file because the
     // temporary roots are removed before each one runs.
-    void writeStubChain(const fs::path &root, const std::string &steps, int holdMs) {
+    void writeStubChain(const fs::path &root, const std::string &steps, int holdMs,
+                        bool failBatch = false) {
         fs::remove_all(root);
         fs::create_directories(root / "backend" / "inferences" / "g2p");
         fs::create_directories(root / "chain" / "inferences" / "g2p");
@@ -140,7 +141,8 @@ namespace {
     "level": 1,
     "variant": "stub-miscount",
     "exports": { "languages": [ { "language": "eng", "scheme": "arpabet" } ] },
-    "configuration": { "dropWords": 0, "holdMs": )" << holdMs << R"( }
+    "configuration": { "dropWords": 0, "holdMs": )" << holdMs << R"(, "failBatch": )"
+            << (failBatch ? "true" : "false") << R"( }
 })";
         std::ofstream(root / "chain" / "desc.json") << R"({
     "$version": "1.0",
@@ -594,7 +596,83 @@ BOOST_AUTO_TEST_CASE(test_ChainInterpreter_RejectsVerifyWithoutEntries) {
     const auto missing = refusal(R"({})");
     BOOST_CHECK_MESSAGE(missing.find("verify step needs") != std::string::npos, missing);
     const auto empty = refusal(R"({ "entries": [] })");
-    BOOST_CHECK_MESSAGE(empty.find("verify step needs") != std::string::npos, empty);
+    BOOST_CHECK_MESSAGE(empty.empty(), "empty verify entries should load: " + empty);
+
+    fs::remove_all(root);
+}
+
+// An empty verify list is an explicit request to classify every word as Copy. The step is
+// therefore valid, unlike a verify step that omits entries entirely.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_AcceptsEmptyVerifyEntriesAndCopiesEveryWord) {
+    const auto root = fs::temp_directory_path() / "wolf-chain-empty-verify";
+    writeStubChain(root,
+                   R"({ "step": "verify", "params": { "entries": [] } },
+                      { "step": "model", "params": { "role": "backend" } })",
+                   0);
+
+    srt::SynthUnit unit;
+    unit.setPackagePaths({root});
+    unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+    auto handle = unit.openPackage(root / "chain", srt::SynthUnit::Load);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(handle),
+                          "the chain package should have loaded: " + wolf::test::why(handle));
+    auto *spec = handle->contribution("inference", "g2p")->as<srt::InferenceSpec>();
+    BOOST_REQUIRE(spec != nullptr);
+
+    G2pApi::ImportOptions importOptions{};
+    G2pApi::RuntimeOptions runtimeOptions{};
+    runtimeOptions.binding = {"eng", "arpabet"};
+    auto executive = spec->createInference(importOptions, runtimeOptions);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(executive), wolf::test::why(executive));
+    auto *chain = static_cast<G2pApi::Executive *>(executive->get());
+
+    G2pApi::StartInput input;
+    input.lyrics = {"a", "b"};
+    auto result = chain->start(input);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(result), wolf::test::why(result));
+    BOOST_REQUIRE_EQUAL((*result)->words.size(), 2u);
+    for (std::size_t i = 0; i < 2; ++i) {
+        BOOST_CHECK((*result)->words[i].mode == G2pApi::Mode::Copy);
+        BOOST_CHECK((*result)->words[i].error == G2pApi::Error::None);
+        BOOST_CHECK_EQUAL((*result)->words[i].pronunciation, input.lyrics[i]);
+    }
+
+    fs::remove_all(root);
+}
+
+// A backend that fails its whole start() call fails the chain batch. It must not be converted to
+// word-level ModelInferenceFailed and then hidden by a later fallback step.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_PropagatesABackendBatchFailure) {
+    const auto root = fs::temp_directory_path() / "wolf-chain-batch-failure";
+    writeStubChain(root,
+                   R"({ "step": "model", "params": { "role": "backend" } },
+                      { "step": "fallback", "params": { "useOriginal": true } })",
+                   0, true);
+
+    srt::SynthUnit unit;
+    unit.setPackagePaths({root});
+    unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+    auto handle = unit.openPackage(root / "chain", srt::SynthUnit::Load);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(handle),
+                          "the chain package should have loaded: " + wolf::test::why(handle));
+    auto *spec = handle->contribution("inference", "g2p")->as<srt::InferenceSpec>();
+    BOOST_REQUIRE(spec != nullptr);
+
+    G2pApi::ImportOptions importOptions{};
+    G2pApi::RuntimeOptions runtimeOptions{};
+    runtimeOptions.binding = {"eng", "arpabet"};
+    auto executive = spec->createInference(importOptions, runtimeOptions);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(executive), wolf::test::why(executive));
+    auto *chain = static_cast<G2pApi::Executive *>(executive->get());
+
+    G2pApi::StartInput input;
+    input.lyrics = {"a", "b"};
+    auto result = chain->start(input);
+    BOOST_REQUIRE(!result);
+    BOOST_CHECK(result.error().code() == srt::Error::FeatureNotSupported);
+    BOOST_CHECK_MESSAGE(result.error().toString().find("stub backend fails") != std::string::npos,
+                        result.error().toString());
+    BOOST_CHECK(chain->state() == srt::ITask::Failed);
 
     fs::remove_all(root);
 }
