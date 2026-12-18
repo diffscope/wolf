@@ -120,6 +120,50 @@ namespace {
         return refusal;
     }
 
+    // Writes a chain over a stub-miscount backend for the cases that need a backend that holds
+    // or reports a short batch. The package ids are shared by the cases in this file because the
+    // temporary roots are removed before each one runs.
+    void writeStubChain(const fs::path &root, const std::string &steps, int holdMs) {
+        fs::remove_all(root);
+        fs::create_directories(root / "backend" / "inferences" / "g2p");
+        fs::create_directories(root / "chain" / "inferences" / "g2p");
+
+        std::ofstream(root / "backend" / "desc.json") << R"({
+    "$version": "1.0",
+    "id": "wolf/test-chain-config-backend",
+    "version": "1.0.0.0",
+    "runtimeLevel": 1,
+    "contributions": { "inference": [ { "id": "g2p", "path": "./inferences/g2p/inference.json" } ] }
+})";
+        std::ofstream(root / "backend" / "inferences" / "g2p" / "inference.json") << R"({
+    "interface": "org.openvpi.wolf.inference.G2P",
+    "level": 1,
+    "variant": "stub-miscount",
+    "exports": { "languages": [ { "language": "eng", "scheme": "arpabet" } ] },
+    "configuration": { "dropWords": 0, "holdMs": )" << holdMs << R"( }
+})";
+        std::ofstream(root / "chain" / "desc.json") << R"({
+    "$version": "1.0",
+    "id": "wolf/test-chain-config",
+    "version": "1.0.0.0",
+    "runtimeLevel": 1,
+    "contributions": { "inference": [ { "id": "g2p", "path": "./inferences/g2p/inference.json" } ] },
+    "dependencies": [ { "id": "wolf/test-chain-config-backend", "version": "1.0.0.0" } ]
+})";
+        std::ofstream(root / "chain" / "inferences" / "g2p" / "inference.json")
+            << R"({
+    "interface": "org.openvpi.wolf.inference.G2P",
+    "level": 1,
+    "variant": "pipe-chain",
+    "exports": { "languages": [ { "language": "eng", "scheme": "arpabet" } ] },
+    "configuration": {
+        "formatVersion": 1,
+        "steps": [ )" << steps << R"( ]
+    },
+    "imports": [ { "role": "backend", "ref": "wolf/test-chain-config-backend:inference/g2p" } ]
+})";
+    }
+
 }
 
 BOOST_AUTO_TEST_SUITE(test_ChainInterpreter)
@@ -513,6 +557,136 @@ BOOST_AUTO_TEST_CASE(test_ChainInterpreter_HonoursTheInputOrdering) {
     }
     BOOST_CHECK_EQUAL(words[3].pronunciation, "two words");
     BOOST_CHECK_EQUAL(words[4].pronunciation, " hello");
+}
+
+// A verify step requires a non-empty entries array. Without one every word would be classified as
+// copy, the whole language would return the original lyric with no error, and no later step would
+// be eligible to run. Both the absent key and an empty array are rejected at load.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_RejectsVerifyWithoutEntries) {
+    const auto root = fs::temp_directory_path() / "wolf-chain-verify-entries";
+    fs::remove_all(root);
+    fs::create_directories(root / "inferences" / "g2p");
+    std::ofstream(root / "desc.json") << R"({
+    "$version": "1.0",
+    "id": "wolf/test-chain-verify-entries",
+    "version": "1.0.0.0",
+    "runtimeLevel": 1,
+    "contributions": { "inference": [ { "id": "g2p", "path": "./inferences/g2p/inference.json" } ] }
+})";
+
+    const auto refusal = [&](const std::string &params) -> std::string {
+        std::ofstream(root / "inferences" / "g2p" / "inference.json")
+            << R"({
+    "interface": "org.openvpi.wolf.inference.G2P",
+    "level": 1,
+    "variant": "pipe-chain",
+    "configuration": {
+        "formatVersion": 1,
+        "steps": [ { "step": "verify", "params": )" << params << R"( } ]
+    }
+})";
+        srt::SynthUnit unit;
+        unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+        auto handle = unit.openPackage(root, srt::SynthUnit::Load);
+        return handle ? std::string{} : handle.error().toString();
+    };
+
+    const auto missing = refusal(R"({})");
+    BOOST_CHECK_MESSAGE(missing.find("verify step needs") != std::string::npos, missing);
+    const auto empty = refusal(R"({ "entries": [] })");
+    BOOST_CHECK_MESSAGE(empty.find("verify step needs") != std::string::npos, empty);
+
+    fs::remove_all(root);
+}
+
+// A batchSize must fit an int. Narrowing a value such as 2147483648 would make it negative and
+// disable the split, while 4294967297 would become one and split the phrase context differently.
+// The declaration is rejected instead.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_RejectsBatchSizeThatDoesNotFitAnInt) {
+    const auto root = fs::temp_directory_path() / "wolf-chain-batch-size";
+    writeStubChain(root,
+                   R"({ "step": "model", "params": { "role": "backend", "batchSize": 2147483648 } })",
+                   0);
+
+    srt::SynthUnit unit;
+    unit.setPackagePaths({root});
+    unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+    auto handle = unit.openPackage(root / "chain", srt::SynthUnit::Load);
+    std::string refusal;
+    if (!handle) {
+        refusal = handle.error().toString();
+    } else if (auto *spec =
+                   handle->contribution("inference", "g2p")->as<srt::InferenceSpec>()) {
+        G2pApi::ImportOptions importOptions{};
+        G2pApi::RuntimeOptions runtimeOptions{};
+        runtimeOptions.binding = {"eng", "arpabet"};
+        auto executive = spec->createInference(importOptions, runtimeOptions);
+        if (!executive) {
+            refusal = executive.error().toString();
+        }
+    }
+    BOOST_CHECK_MESSAGE(refusal.find("batchSize") != std::string::npos, refusal);
+
+    fs::remove_all(root);
+}
+
+// A model step split into several backend batches stops between those batches. Only a batch
+// already in flight is interrupted by the backend; later batches are not started.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_StopsBetweenModelBatches) {
+    constexpr int HOLD_MS = 500;
+    const auto root = fs::temp_directory_path() / "wolf-chain-batch-stop";
+    writeStubChain(
+        root, R"({ "step": "model", "params": { "role": "backend", "batchSize": 1 } })",
+        HOLD_MS);
+
+    srt::SynthUnit unit;
+    unit.setPackagePaths({root});
+    unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+    auto handle = unit.openPackage(root / "chain", srt::SynthUnit::Load);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(handle),
+                          "the chain package should have loaded: " + wolf::test::why(handle));
+    auto *spec = handle->contribution("inference", "g2p")->as<srt::InferenceSpec>();
+    BOOST_REQUIRE(spec != nullptr);
+
+    G2pApi::ImportOptions importOptions{};
+    G2pApi::RuntimeOptions runtimeOptions{};
+    runtimeOptions.binding = {"eng", "arpabet"};
+    auto executive = spec->createInference(importOptions, runtimeOptions);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(executive), wolf::test::why(executive));
+    auto *chain = static_cast<G2pApi::Executive *>(executive->get());
+
+    G2pApi::StartInput input;
+    input.lyrics = {"a", "b", "c"};
+    std::vector<G2pApi::WordOutput> words;
+    std::thread runner([&] {
+        auto result = chain->start(input);
+        if (result) {
+            words = std::move((*result)->words);
+        }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (chain->state() != srt::ITask::Running &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto askedAt = std::chrono::steady_clock::now();
+    (void) chain->stop();
+    runner.join();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - askedAt)
+                             .count();
+
+    BOOST_REQUIRE_EQUAL(words.size(), 3u);
+    BOOST_CHECK_MESSAGE(elapsed < HOLD_MS,
+                        "the later batches should not run after the stop: " +
+                            std::to_string(elapsed) + " ms");
+    BOOST_CHECK(chain->state() == srt::ITask::Canceled);
+    BOOST_CHECK_EQUAL(words[0].pronunciation, "a");
+    BOOST_CHECK(words[1].pronunciation.empty());
+    BOOST_CHECK(words[2].pronunciation.empty());
+
+    fs::remove_all(root);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

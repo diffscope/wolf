@@ -82,19 +82,19 @@
 
 | step | `params` 键 | 作用 |
 | :-- | :-- | :-- |
-| `verify` | `entries` | 逐词打标，决定后续产出步处理哪些词 |
+| `verify` | `entries`（必选且非空） | 逐词打标，决定后续产出步处理哪些词 |
 | `dict` | `file`（必选） | 词典查表 |
 | `format` | `operations`、`stripTrailingSpace`、`addSpaceBetweenPhones` | 文本规整 |
 | `model` | `role`（必选）、`batchSize` | 调用 `role` 点名的 G2P 导入 |
 | `fallback` | `useOriginal`、`defaultPronunciation` | 兜底 |
 
-**`verify`**：`entries` 是 `{type, value, mode}` 的数组，三键都必选。`type` 取 `regex`、`array`、`dict`，三种都已实现，未知值加载失败。`regex` 是多条 RE2 正则，各自包入 `(?:…)` 后合并为择一，整串 full match，内联标志只作用于本条。`array` 是字面词表。`dict` 是 TSV 路径，取每行首列为词，可列多个路径。`mode` 取 `convert` 或 `copy`。未命中任何条目的词取 `copy`，多条命中同一词时取声明序中最后一条的 `mode`。
+**`verify`**：`entries` 是 `{type, value, mode}` 的数组，三键都必选，数组必须非空，缺失或空数组加载失败。`type` 取 `regex`、`array`、`dict`，三种都已实现，未知值加载失败。`regex` 是多条 RE2 正则，各自包入 `(?:…)` 后合并为择一，整串 full match，内联标志只作用于本条。`array` 是字面词表。`dict` 是 TSV 路径，取每行首列为词，可列多个路径。`mode` 取 `convert` 或 `copy`。未命中任何条目的词取 `copy`，多条命中同一词时取声明序中最后一条的 `mode`。
 
 **`dict`**：`file` 指向严格两列的 TSV，重复词按文件序合并为候选组。命中时 `pronunciation` 取首个候选，`candidates` 取整个候选组，`hitSource` 为 `dict`。
 
 **`format`**：`operations` 目前只有 `lowercase` 一个值，未知操作加载失败。`lowercase` 逐码点做小写映射，覆盖 ASCII、Latin-1 补充、拉丁文扩展 A 与基本西里尔字母，其余码点不变。它只作用于可产出的词。`stripTrailingSpace` 与 `addSpaceBetweenPhones` 作用于所有已有发音的词，改写 `pronunciation` 时同步改写 `candidates` 的每个元素，使发音始终是首个候选。
 
-**`model`**：`role` 点名本模块 `imports` 中的一个条目，其目标契约必须是 G2P，未绑定或目标契约不符时本模块加载失败。`batchSize` 为正整数，缺省不切分。送入后端时按原词序中的极大连续段切分，不把过滤后的词拼成一张表，因为后端可以跨相邻词取上下文。步内不写引用串，也不写语言参数，二元组由本模块自身的绑定注入。
+**`model`**：`role` 点名本模块 `imports` 中的一个条目，其目标契约必须是 G2P，未绑定或目标契约不符时本模块加载失败。`batchSize` 为正整数且能放进 int，超出 int 范围加载失败，缺省不切分。送入后端时按原词序中的极大连续段切分，不把过滤后的词拼成一张表，因为后端可以跨相邻词取上下文。分块在每块开始前检查停止请求，停止后不再启动后续块。步内不写引用串，也不写语言参数，二元组由本模块自身的绑定注入。
 
 后端逐词返回的 `error` 按原名透传，本链不增加错误值域，缺驱动的后端报告的 `DriverUnavailable` 同样透传。执行体无法创建时该批失败，除非期间收到停止请求。单次调用整体失败时该段全部词标 `ModelInferenceFailed`。返回条目数与请求不符时按是否被停止区分：后端处于 `Canceled` 时保留已完成词，只把余下词标 `ModelInferenceFailed`，未停止的短答与超长答案才把该段全部词标 `ModelInferenceFailed`。
 

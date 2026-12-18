@@ -1,6 +1,7 @@
 #include "ChainInterpreter.h"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <atomic>
 #include <memory>
@@ -165,16 +166,22 @@ namespace wolf::chain {
             Step step;
             step.kind = StepKind::Verify;
             std::vector<VerifyEntry> entries;
+            bool hasEntries = false;
             for (const auto &[key, item] : params.toObject()) {
                 if (key != "entries") {
                     return srt::Error(srt::Error::InvalidFormat,
                                       "unknown verify step parameter: " + key);
                 }
+                hasEntries = true;
                 auto read = VerifyEntry::readList(item, "verify entries");
                 if (!read) {
                     return read.takeError();
                 }
                 entries = read.take();
+            }
+            if (!hasEntries || entries.empty()) {
+                return srt::Error(srt::Error::InvalidFormat,
+                                  "the verify step needs a non-empty entries array");
             }
             auto verifier = Verifier::create(entries, base);
             if (!verifier) {
@@ -258,9 +265,11 @@ namespace wolf::chain {
                     }
                     step.role = item.toString();
                 } else if (key == "batchSize") {
-                    if (!item.isInt() || item.toInt() < 1) {
+                    if (!item.isInt() || item.toInt() < 1 ||
+                        item.toInt() > std::numeric_limits<int>::max()) {
                         return srt::Error(srt::Error::InvalidFormat,
-                                          "model step batchSize must be a positive integer");
+                                          "model step batchSize must be a positive integer that "
+                                          "fits an int");
                     }
                     step.batchSize = static_cast<int>(item.toInt());
                 } else {
@@ -698,6 +707,7 @@ namespace wolf::chain {
                 // a backend may use neighbouring words as context, and words that are no longer
                 // eligible must not act as neighbours.
                 std::vector<std::size_t> run;
+                bool stopped = false;
                 const auto flush = [&] {
                     if (!run.empty()) {
                         convertRun(backend, run, words);
@@ -705,6 +715,10 @@ namespace wolf::chain {
                     }
                 };
                 for (std::size_t i = 0; i < words.size(); ++i) {
+                    if (stopRequested()) {
+                        stopped = true;
+                        break;
+                    }
                     if (words[i].eligible()) {
                         run.push_back(i);
                         if (step.batchSize > 0 &&
@@ -715,7 +729,9 @@ namespace wolf::chain {
                     }
                     flush();
                 }
-                flush();
+                if (!stopped && !stopRequested()) {
+                    flush();
+                }
                 return {};
             }
 
