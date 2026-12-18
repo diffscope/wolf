@@ -110,16 +110,12 @@ namespace wolf::pinyin {
                 auto result = std::make_unique<G2pApi::Result>();
                 // Each convertible run is passed to the engine as a whole, because the engine uses
                 // adjacency: the same two characters can receive different readings when converted
-                // together and when converted separately. Cancellation is checked before the
-                // first call rather than during the calls. A stop request that arrives during the
-                // runs is consumed by the next start, as the parent executive expects of a
-                // canceled batch.
-                if (stopRequested()) {
-                    return result;
-                }
+                // together and when converted separately. A stop request before the loop or a
+                // batch error observed while stopping keeps the runs that already finished and
+                // marks the remaining words as unprocessed.
                 std::vector<CharacterResult> converted;
                 converted.reserve(characters.size());
-                for (std::size_t begin = 0; begin < input.lyrics.size();) {
+                for (std::size_t begin = 0; begin < input.lyrics.size() && !stopRequested();) {
                     if (verdicts[begin] != LyricVerdict::Accept) {
                         ++begin;
                         continue;
@@ -133,7 +129,7 @@ namespace wolf::pinyin {
                     auto part = convertBatch(*m_engine, run);
                     if (!part) {
                         if (stopRequested()) {
-                            return result;
+                            break;
                         }
                         return part.takeError();
                     }
@@ -158,8 +154,12 @@ namespace wolf::pinyin {
                             break;
                         }
                         case LyricVerdict::Accept:
-                            result->words.push_back(
-                                assemble(converted, offsets[i], offsets[i + 1]));
+                            if (offsets[i + 1] <= converted.size()) {
+                                result->words.push_back(
+                                    assemble(converted, offsets[i], offsets[i + 1]));
+                            } else {
+                                result->words.push_back(unprocessed());
+                            }
                             break;
                     }
                 }
@@ -167,6 +167,13 @@ namespace wolf::pinyin {
             }
 
         private:
+            static G2pApi::WordOutput unprocessed() {
+                G2pApi::WordOutput word;
+                word.mode = G2pApi::Mode::Convert;
+                word.error = G2pApi::Error::PhonemeGenerationFailed;
+                return word;
+            }
+
             // Joins the character readings of one word.
             //
             // A word is converted completely or not at all. A partially converted word would
