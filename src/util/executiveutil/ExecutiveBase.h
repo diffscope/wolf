@@ -2,6 +2,7 @@
 #define WOLF_EXECUTIVEUTIL_EXECUTIVEBASE_H
 
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <utility>
 
@@ -36,8 +37,8 @@ namespace wolf {
     /// onSettled() is called and the flag is consumed, so that a stop intended for one run does not
     /// cancel the next run.
     ///
-    /// A stop that races with the task's settlement can still leave the flag set for the next
-    /// run. A caller that stops an executive must discard it instead of reusing it.
+    /// A stop that races with the task's settlement is discarded when settlement already consumed
+    /// the stop flag, so it cannot leak into the next run.
     ///
     /// \par Destruction
     /// A base class destructor runs after the members of the derived class are destroyed, and
@@ -79,6 +80,7 @@ namespace wolf {
 
     protected:
         srt::Expected<void> quit() override {
+            const auto settled = m_settleGeneration.load(std::memory_order_acquire);
             const bool claimed = m_startClaimed.load(std::memory_order_acquire);
             if (!claimed && m_task.state() != srt::ITask::Running) {
                 return {};
@@ -87,6 +89,12 @@ namespace wolf {
             // flag after its task publishes Running, so either that check sees this write or this
             // read sees Running and requests the stop below.
             m_stopRequested = true;
+            if (m_settleGeneration.load(std::memory_order_acquire) != settled) {
+                // The run settled while this call was deciding. Its settlement consumed the flag,
+                // so remove the write that arrived after the exchange.
+                m_stopRequested.store(false, std::memory_order_release);
+                return {};
+            }
             if (m_task.state() != srt::ITask::Running) {
                 // The batch has been enrolled but has not entered its task yet. The stop flag is
                 // consumed at the entry of runBatch(); there is no running task to stop.
@@ -105,6 +113,7 @@ namespace wolf {
             : Base(std::forward<Args>(args)...),
               m_task([this](const Input &input) { return runBatch(input); },
                      [this] {
+                         m_settleGeneration.fetch_add(1, std::memory_order_acq_rel);
                          m_startClaimed.store(false, std::memory_order_release);
                          onSettled();
                          return m_stopRequested.exchange(false);
@@ -141,6 +150,7 @@ namespace wolf {
         }
 
     private:
+        std::atomic<std::uint64_t> m_settleGeneration{0};
         std::atomic_bool m_startClaimed = false;
         std::atomic_bool m_stopRequested = false;
 
