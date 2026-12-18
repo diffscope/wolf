@@ -884,7 +884,15 @@ namespace wolf {
             m_impl->giveBack(slot, std::string(language), std::move(executive), true);
             return result;
         }
-        auto converted = executive->start(forwarded);
+        auto converted = [&] {
+            try {
+                return executive->start(forwarded);
+            } catch (...) {
+                token.m_impl->retire(executive.get());
+                m_impl->giveBack(slot, std::string(language), std::move(executive), false);
+                throw;
+            }
+        }();
         token.m_impl->retire(executive.get());
 
         // An executive reached by a cancellation is not lent again, regardless of whether the
