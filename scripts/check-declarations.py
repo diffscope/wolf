@@ -16,8 +16,9 @@ belong to the editor at run time and are outside the scope of a packaging pass.
 Each finding is an error or a warning. Errors correspond to conditions the loader rejects: schema
 violations, missing identity fields and roles, invalid package ids and versions, a malformed singer
 language map, a linguist role whose target implements the wrong interface, a G2P or S2P member that
-does not declare the language pair of its linguist (domain contract §5.3), and a singer language
-whose target is not a linguist of that language. Checks that require the target of an import run
+does not declare the language pair of its linguist (domain contract §5.3), a singer language
+whose target is not a linguist of that language, and a pipe-chain verify step without entries or
+model step with an invalid batchSize. Checks that require the target of an import run
 only if the target package is among the packages given on the command line, and are skipped
 otherwise, because an unresolved target cannot be checked without guessing. Warnings report
 conventions the loader does not enforce, and declarations of contracts for which this script has no
@@ -217,18 +218,90 @@ class PackageSet:
         return None
 
 
+# The largest value an int holds on every supported platform. A model step batchSize is narrowed to
+# int by the loader, so a value above this bound is rejected instead of being truncated.
+INT_MAX = 2147483647
+
+
+def chain_steps(declaration: dict) -> list:
+    """Returns the object steps of a pipe-chain with their indices, or an empty list.
+
+    A malformed configuration, steps list or step entry is reported by check_chain_configuration;
+    this traversal reads only the shapes it can inspect, so the warning checks never raise on a
+    declaration whose chain configuration is malformed.
+    """
+    if declaration.get("variant") != "pipe-chain":
+        return []
+    configuration = declaration.get("configuration")
+    if not isinstance(configuration, dict):
+        return []
+    steps = configuration.get("steps")
+    if not isinstance(steps, list):
+        return []
+    return [(index, step) for index, step in enumerate(steps) if isinstance(step, dict)]
+
+
 def unbounded_chain(declaration: dict) -> bool:
     """Returns whether a chain can produce output outside every list it declares.
 
     A single step suffices: a fallback step that returns the word unchanged. The output then
     includes arbitrary user input, and no list of symbols or phonemes can be complete.
     """
+    for _, step in chain_steps(declaration):
+        if step.get("step") != "fallback":
+            continue
+        # The loader defaults useOriginal to true, so a fallback step without the parameter returns
+        # the word unchanged.
+        params = step.get("params", {})
+        if isinstance(params, dict) and params.get("useOriginal", True):
+            return True
+    return False
+
+
+def check_chain_configuration(declaration: dict, where: str, errors: list) -> None:
+    """Checks the pipe-chain configuration rules that decide whether the package loads.
+
+    A verify step needs an entries key, and an empty entries array is valid: it classifies every
+    word as copy. A model step batchSize, when present, must be a positive integer that fits an
+    int. Malformed configuration, steps and params are reported as errors instead of raised, so the
+    remaining declarations of the package are still checked.
+    """
     if declaration.get("variant") != "pipe-chain":
-        return False
-    # The loader defaults useOriginal to true, so a fallback step without the parameter returns
-    # the word unchanged.
-    return any(step.get("step") == "fallback" and step.get("params", {}).get("useOriginal", True)
-               for step in declaration.get("configuration", {}).get("steps", []))
+        return
+    configuration = declaration.get("configuration")
+    if not isinstance(configuration, dict):
+        errors.append(f"{where}: chain configuration must be an object")
+        return
+    steps = configuration.get("steps")
+    if not isinstance(steps, list):
+        errors.append(f"{where}: chain configuration steps must be an array")
+        return
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            errors.append(f"{where}: step {index} must be an object")
+            continue
+        params = step.get("params", {})
+        if not isinstance(params, dict):
+            errors.append(f"{where}: step {index} params must be an object")
+            continue
+        kind = step.get("step")
+        if kind == "verify":
+            # The loader does not read the params of a disabled verify step.
+            if step.get("enabled") is False:
+                continue
+            if "entries" not in params:
+                errors.append(
+                    f"{where}: step {index}: the verify step needs an entries array; entries is "
+                    f"missing")
+            elif not isinstance(params["entries"], list):
+                errors.append(f"{where}: step {index}: verify entries must be an array")
+        elif kind == "model" and "batchSize" in params:
+            batch_size = params["batchSize"]
+            if (isinstance(batch_size, bool) or not isinstance(batch_size, int)
+                    or batch_size < 1 or batch_size > INT_MAX):
+                errors.append(
+                    f"{where}: step {index}: model step batchSize {batch_size!r} must be a "
+                    f"positive integer no greater than {INT_MAX}")
 
 
 # The S2P variants whose table this lint reads. Both rewrite the symbols of a pronunciation through
@@ -770,6 +843,8 @@ def check_package(directory: Path, schemas: Schemas, grammar: IdentityGrammar,
             key = (declaration.get("interface"), declaration.get("level"))
             prefix = CONTRACTS.get(key)
             where = f"{desc['id']}:{entry['id']}"
+            if category == INFERENCE_CATEGORY:
+                check_chain_configuration(declaration, where, errors)
             if key == (ACOUSTIC_INTERFACE, 1):
                 check_acoustic_controls(declaration, f"{where} acoustic", warnings)
             if prefix is None:

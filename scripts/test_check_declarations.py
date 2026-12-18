@@ -118,6 +118,27 @@ def s2p_package(root: Path, name: str, variant: str, table=None) -> Path:
     return package
 
 
+def chain_package(root: Path, name: str, configuration) -> Path:
+    """Writes a minimal package whose only inference declaration is a pipe-chain, and returns it.
+
+    The configuration is written as given, so a test can supply both valid steps and malformed
+    shapes.
+    """
+    package = root / name
+    (package / "inferences" / "g2p").mkdir(parents=True)
+    (package / "desc.json").write_text(json.dumps({
+        "$version": "1.0", "id": f"wolf/test-{name}", "version": "1.0.0.0",
+        "runtimeLevel": 1,
+        "contributions": {
+            "inference": [{"id": "g2p", "path": "./inferences/g2p/inference.json"}],
+        }}))
+    (package / "inferences" / "g2p" / "inference.json").write_text(json.dumps({
+        "interface": "org.openvpi.wolf.inference.G2P", "level": 1, "variant": "pipe-chain",
+        "exports": {"languages": [{"language": "eng", "scheme": "arpabet"}]},
+        "configuration": configuration}))
+    return package
+
+
 class Lint(unittest.TestCase):
     def test_the_shipped_package_passes_clean(self):
         # The package this repository ships is generated with the fixtures, because the repository
@@ -234,6 +255,94 @@ class Lint(unittest.TestCase):
             result = lint(root)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("org.openvpi.wolf.inference.G2P", result.stdout)
+
+    def test_a_pipe_chain_verify_step_must_have_entries(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cases = {
+                "missing": {"formatVersion": 1, "steps": [
+                    {"step": "verify", "params": {}}]},
+                "missing-params": {"formatVersion": 1, "steps": [
+                    {"step": "verify"}]},
+                "not-an-array": {"formatVersion": 1, "steps": [
+                    {"step": "verify", "params": {"entries": {}}}]},
+            }
+            for name, configuration in cases.items():
+                with self.subTest(case=name):
+                    result = lint(chain_package(root, name, configuration))
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("entries", result.stdout)
+
+    def test_a_pipe_chain_model_batch_size_must_fit_an_int(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for index, value in enumerate([0, -1, 2147483648, 1.5, "1", True, None]):
+                with self.subTest(batchSize=value):
+                    result = lint(chain_package(root, f"batch-{index}", {
+                        "formatVersion": 1,
+                        "steps": [{"step": "model",
+                                   "params": {"role": "backend", "batchSize": value}}]}))
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("batchSize", result.stdout)
+            for name, params in {
+                "absent": {"role": "backend"},
+                "one": {"role": "backend", "batchSize": 1},
+                "int-max": {"role": "backend", "batchSize": 2147483647},
+            }.items():
+                with self.subTest(case=name):
+                    result = lint(chain_package(root, f"batch-ok-{name}", {
+                        "formatVersion": 1,
+                        "steps": [{"step": "model", "params": params}]}))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("0 error(s)", result.stdout)
+
+    def test_a_pipe_chain_empty_verify_entries_is_accepted(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for name, configuration in {
+                "empty-entries": {"formatVersion": 1, "steps": [
+                    {"step": "verify", "params": {"entries": []}}]},
+                "disabled-verify": {"formatVersion": 1, "steps": [
+                    {"step": "verify", "enabled": False, "params": {}},
+                    {"step": "fallback", "params": {"useOriginal": True}}]},
+            }.items():
+                with self.subTest(case=name):
+                    result = lint(chain_package(root, name, configuration))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("0 error(s)", result.stdout)
+
+    def test_the_chain_configuration_fixtures_have_the_expected_lint_results(self):
+        with self.subTest(package="chain-verify-missing-entries"):
+            result = lint(FIXTURES / "chain-verify-missing-entries")
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("entries", result.stdout)
+        with self.subTest(package="chain-batch-size-overflow"):
+            result = lint(FIXTURES / "chain-batch-size-overflow")
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("batchSize", result.stdout)
+        with self.subTest(package="chain-verify-empty-entries"):
+            result = lint(FIXTURES / "chain-verify-empty-entries")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("0 error(s)", result.stdout)
+
+    def test_a_malformed_chain_configuration_is_reported_not_raised(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cases = {
+                "configuration-not-object": [],
+                "steps-not-array": {"formatVersion": 1, "steps": {}},
+                "step-not-object": {"formatVersion": 1, "steps": ["verify"]},
+                "params-not-object": {"formatVersion": 1, "steps": [
+                    {"step": "verify", "params": []},
+                    {"step": "model", "params": "backend"},
+                ]},
+            }
+            for name, configuration in cases.items():
+                with self.subTest(case=name):
+                    result = lint(chain_package(root, name, configuration))
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertNotIn("Traceback", result.stdout)
 
     def test_a_table_that_only_keeps_symbols_is_reported(self):
         """A dict or mapping table whose every row keeps the symbols of its key contradicts the

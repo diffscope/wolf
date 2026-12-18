@@ -42,6 +42,18 @@ PACKAGES = {
         'desc.json': '{\n    "$version": "1.0",\n    "id": "wolf/test-bad-scheme",\n    "version": "1.0.0.0",\n    "runtimeLevel": 1,\n    "contributions": {\n        "linguist": [ { "id": "cmn-pinyin", "path": "./linguists/x/linguist.json" } ]\n    }\n}\n',
         'linguists/x/linguist.json': '{ "interface": "org.openvpi.wolf.linguist.WolfLinguist", "level": 1, "variant": "wolf", "exports": { "phonemes": [] }, "configuration": {}, "imports": [ { "role": "linguist/g2p", "ref": ":inference/g" }, { "role": "linguist/s2p", "ref": ":inference/s" } ], "language": "cmn", "scheme": "-pinyin" }\n',
     },
+    'chain-batch-size-overflow': {
+        'desc.json': '{\n    "$version": "1.0",\n    "id": "wolf/test-chain-batch-size-overflow",\n    "version": "1.0.0.0",\n    "runtimeLevel": 1,\n    "contributions": {\n        "inference": [ { "id": "g2p", "path": "./inferences/g2p/inference.json" } ]\n    }\n}\n',
+        'inferences/g2p/inference.json': '{\n    "interface": "org.openvpi.wolf.inference.G2P",\n    "level": 1,\n    "variant": "pipe-chain",\n    "name": "Chain whose model step batchSize exceeds int",\n    "exports": {\n        "languages": [ { "language": "eng", "scheme": "arpabet" } ]\n    },\n    "configuration": {\n        "formatVersion": 1,\n        "steps": [\n            {\n                "step": "model",\n                "params": { "role": "backend", "batchSize": 2147483648 }\n            }\n        ]\n    }\n}\n',
+    },
+    'chain-verify-empty-entries': {
+        'desc.json': '{\n    "$version": "1.0",\n    "id": "wolf/test-chain-verify-empty-entries",\n    "version": "1.0.0.0",\n    "runtimeLevel": 1,\n    "contributions": {\n        "inference": [ { "id": "g2p", "path": "./inferences/g2p/inference.json" } ]\n    }\n}\n',
+        'inferences/g2p/inference.json': '{\n    "interface": "org.openvpi.wolf.inference.G2P",\n    "level": 1,\n    "variant": "pipe-chain",\n    "name": "Chain whose empty verify entries copy every word",\n    "exports": {\n        "languages": [ { "language": "eng", "scheme": "arpabet" } ]\n    },\n    "configuration": {\n        "formatVersion": 1,\n        "steps": [\n            { "step": "verify", "params": { "entries": [] } },\n            { "step": "fallback", "params": { "useOriginal": true } }\n        ]\n    }\n}\n',
+    },
+    'chain-verify-missing-entries': {
+        'desc.json': '{\n    "$version": "1.0",\n    "id": "wolf/test-chain-verify-missing-entries",\n    "version": "1.0.0.0",\n    "runtimeLevel": 1,\n    "contributions": {\n        "inference": [ { "id": "g2p", "path": "./inferences/g2p/inference.json" } ]\n    }\n}\n',
+        'inferences/g2p/inference.json': '{\n    "interface": "org.openvpi.wolf.inference.G2P",\n    "level": 1,\n    "variant": "pipe-chain",\n    "name": "Chain whose verify step omits entries",\n    "exports": {\n        "languages": [ { "language": "eng", "scheme": "arpabet" } ]\n    },\n    "configuration": {\n        "formatVersion": 1,\n        "steps": [\n            { "step": "verify", "params": {} },\n            { "step": "fallback", "params": { "useOriginal": true } }\n        ]\n    }\n}\n',
+    },
     'compat-consumer': {
         'desc.json': '{\n    "$version": "1.0",\n    "id": "wolf/test-compat-consumer",\n    "version": "1.0.0.0",\n    "runtimeLevel": 1,\n    "description": "Stands in for a voicebank published against packaging revision 2 and never rebuilt.",\n    "dependencies": [\n        { "id": "wolf/test-compat-provider", "version": "1.0.0.2" }\n    ]\n}\n',
     },

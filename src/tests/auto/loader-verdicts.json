@@ -17,6 +17,8 @@
     "refused": {
         "bad-language": {},
         "bad-scheme": {},
+        "chain-batch-size-overflow": {},
+        "chain-verify-missing-entries": {},
         "exports-unknown-key": {},
         "no-language": {},
         "no-scheme": {},
@@ -42,6 +44,7 @@
     "accepted": {
         "compat-consumer": {},
         "compat-provider": {},
+        "chain-verify-empty-entries": {},
         "lang-chain": {},
         "lang-cmn": {},
         "lang-miscount": {},
