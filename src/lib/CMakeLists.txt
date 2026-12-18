@@ -11,7 +11,7 @@ wolf_add_library(${PROJECT_NAME} SHARED
     MACRO_PREFIX WOLF
     SOURCES ${_src}
     LINKS synthrt::synthrt synthrt::dsinfer
-    LINKS_PRIVATE BLAKE3::blake3 linguistutil textutil
+    LINKS_PRIVATE BLAKE3::blake3 linguistutil textutil Threads::Threads
     INCLUDE_PRIVATE ../../include/** **
 )
 

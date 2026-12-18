@@ -3,6 +3,7 @@
 # compiled into the object library <target>_objects that the tests link. AddPlugin.cmake
 # describes the layout and the include namespace.
 include("${SYNTHRT_MODULES_DIR}/AddPlugin.cmake")
+link_libraries(Threads::Threads)
 
 # Declares a plugin of this repository from the directory that contains it:
 #

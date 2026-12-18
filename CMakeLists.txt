@@ -18,7 +18,7 @@ cmake_minimum_required(VERSION 3.19)
 # 0.5.0.0 adds the start-claim handshake to LinguistPipelineExecutive.
 project(synthrt-wolf
     VERSION 0.5.0.0
-    LANGUAGES CXX
+    LANGUAGES C CXX
     DESCRIPTION "Orchestratable Linguistic Framework"
     HOMEPAGE_URL "https://github.com/diffscope/wolf"
 )
@@ -117,6 +117,10 @@ if(WOLF_LUAJIT_INCLUDE_DIR AND WOLF_LUAJIT_LIBRARY AND NOT WOLF_DISABLE_LUAJIT)
             IMPORTED_LOCATION "${WOLF_LUAJIT_LIBRARY}"
             INTERFACE_INCLUDE_DIRECTORIES "${WOLF_LUAJIT_INCLUDE_DIR}"
         )
+        if(CMAKE_DL_LIBS)
+            set_property(TARGET wolf::luajit APPEND PROPERTY INTERFACE_LINK_LIBRARIES
+                ${CMAKE_DL_LIBS})
+        endif()
     endif()
     message(STATUS "LuaJIT: ${WOLF_LUAJIT_LIBRARY}")
 else()
