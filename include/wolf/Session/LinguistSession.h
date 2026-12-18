@@ -58,11 +58,15 @@ namespace wolf {
         /// singer.
         enum class CoverageKind {
             /// No phoneme table was supplied for this singer, or the language declares no
-            /// inventory. This value differs from zero coverage.
+            /// inventory, or every supplied stage table is empty. This value differs from zero
+            /// coverage.
             Unknown,
             /// The language declares its inventory as complete, and the ratio is exact.
             Exact,
             /// The language declares an open set. Its list is a lower bound, and so is the ratio.
+            /// A ratio of zero therefore means that no phoneme of the declared lower bound is
+            /// covered, not that the route is impossible. The session reports that state without
+            /// turning it Unavailable and leaves the usability decision to the host.
             Lower,
         };
 
@@ -291,12 +295,35 @@ namespace wolf {
         /// covers no phoneme is reported Unavailable, because such a route is invalid rather than
         /// degraded.
         ///
+        /// This setter supplies one flat table that is valid for every language of the singer.
+        /// A host whose model tables carry language prefixes should use setSingerPhonemeTables
+        /// instead, so that a phoneme tagged for one language does not cover another language.
+        /// The two setters replace each other's table for the same singer.
+        ///
         /// \a singer is looked up in the current catalog. A singer that the catalog does not
         /// hold, or of which it holds several versions if \a singer names no version, is ignored
         /// with a warning in the wolf log category. A table remains in effect until the singer
         /// leaves the catalog. refresh() discards the tables of singers that the new catalog no
         /// longer holds.
         void setSingerPhonemes(const SingerRef &singer, std::vector<std::string> phonemes);
+
+        /// Sets the phonemes that a singer can sing from raw per-stage model tables.
+        ///
+        /// Each entry of \a tables is the raw key set of one model stage, as the stage declares
+        /// it. A key is either "language/phoneme" or a bare "phoneme". For a language L, a
+        /// phoneme p is singable when every nonempty table can consume it, meaning that the
+        /// table contains "L/p" or bare p. A bare key therefore acts as the fallback for a
+        /// language without a tagged entry, while a tagged key covers only its own language.
+        /// This is the lookup order that the model input applies: "L/p" first, then p.
+        ///
+        /// Empty tables are ignored. If no table contains a key, coverage stays Unknown, like no
+        /// table at all. The stage order does not matter. Calling this method replaces a table
+        /// previously supplied by setSingerPhonemes, and the reverse is also true.
+        ///
+        /// \a singer is looked up in the current catalog, with the same rules as
+        /// setSingerPhonemes. The tables remain in effect until the singer leaves the catalog.
+        void setSingerPhonemeTables(const SingerRef &singer,
+                                    std::vector<std::vector<std::string>> tables);
 
         /// \name Reserved markers
         ///

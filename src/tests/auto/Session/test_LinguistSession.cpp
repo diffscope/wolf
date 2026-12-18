@@ -865,6 +865,59 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsPhonemeCoverage) {
     BOOST_CHECK_MESSAGE(none.reason.find("none of the") != std::string::npos, none.reason);
 }
 
+// Stage tables carry raw model keys, so coverage is computed per declared language. A tagged key
+// covers only its own language, while a bare key is the fallback for every language that has no
+// tagged key for the same phoneme. Every nonempty stage must be able to consume the phoneme.
+BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsPhonemeCoverageByLanguage) {
+    srt::SynthUnit unit;
+    configure(unit);
+    auto package = load(unit, "singer-bilingual");
+
+    wolf::LinguistSession session(unit);
+    const auto singer = refOf(package, "s");
+
+    session.setSingerPhonemeTables(singer, {
+        {"cmn/a", "cmn/b", "c", "yue/e", "f"},
+        {"cmn/a", "b", "c", "yue/e", "yue/f"},
+    });
+    const auto cmn = session.probe(singer, "cmn");
+    BOOST_CHECK(cmn.coverageKind == wolf::LanguageStatus::CoverageKind::Exact);
+    BOOST_CHECK_CLOSE(cmn.coverage, 0.75, 1e-6);
+    BOOST_CHECK(cmn.missingPhonemes == std::vector<std::string>({"d"}));
+    BOOST_CHECK(cmn.readiness == wolf::Readiness::Cold);
+
+    const auto yue = session.probe(singer, "yue");
+    BOOST_CHECK(yue.coverageKind == wolf::LanguageStatus::CoverageKind::Exact);
+    BOOST_CHECK_CLOSE(yue.coverage, 1.0, 1e-6);
+    BOOST_CHECK(yue.missingPhonemes.empty());
+    BOOST_CHECK(yue.readiness == wolf::Readiness::Cold);
+
+    // A tagged key of one language does not cover another language. Without any cmn key the
+    // complete cmn inventory has zero coverage and becomes Unavailable, while yue stays usable.
+    session.setSingerPhonemeTables(singer, {{"yue/e", "yue/f"}});
+    const auto none = session.probe(singer, "cmn");
+    BOOST_CHECK(none.coverageKind == wolf::LanguageStatus::CoverageKind::Exact);
+    BOOST_CHECK_EQUAL(none.coverage, 0.0);
+    BOOST_CHECK(none.readiness == wolf::Readiness::Unavailable);
+    BOOST_CHECK(session.probe(singer, "yue").readiness == wolf::Readiness::Cold);
+
+    // Empty stage tables are ignored: no table carries a key, so coverage stays Unknown.
+    session.setSingerPhonemeTables(singer, {{}, {}});
+    BOOST_CHECK(session.probe(singer, "cmn").coverageKind ==
+                wolf::LanguageStatus::CoverageKind::Unknown);
+    BOOST_CHECK(session.probe(singer, "yue").coverageKind ==
+                wolf::LanguageStatus::CoverageKind::Unknown);
+
+    // The flat setter is language-agnostic and replaces the stage tables. A later stage-table
+    // call replaces the flat table in turn.
+    session.setSingerPhonemes(singer, {"a", "b", "e", "f"});
+    BOOST_CHECK_CLOSE(session.probe(singer, "cmn").coverage, 0.5, 1e-6);
+    BOOST_CHECK_CLOSE(session.probe(singer, "yue").coverage, 1.0, 1e-6);
+    session.setSingerPhonemeTables(singer, {{"a", "e"}});
+    BOOST_CHECK_CLOSE(session.probe(singer, "cmn").coverage, 0.25, 1e-6);
+    BOOST_CHECK_CLOSE(session.probe(singer, "yue").coverage, 0.5, 1e-6);
+}
+
 // A phoneme table for a singer absent from the catalog is ignored rather than stored, and a table
 // survives a refresh only while its singer remains loaded.
 //
@@ -888,6 +941,13 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_PhonemeTablesFollowTheCatalog) {
                 wolf::LanguageStatus::CoverageKind::Exact);
 
     // A refresh that still finds the singer keeps the table supplied by the host.
+    session.refresh();
+    BOOST_CHECK(session.probe(singer, "nld").coverageKind ==
+                wolf::LanguageStatus::CoverageKind::Exact);
+
+    // A stage table follows the same lifetime: it survives while the singer stays in the
+    // catalog and is released with the singer.
+    session.setSingerPhonemeTables(singer, {{"nld/a", "nld/b"}});
     session.refresh();
     BOOST_CHECK(session.probe(singer, "nld").coverageKind ==
                 wolf::LanguageStatus::CoverageKind::Exact);

@@ -295,6 +295,10 @@ namespace wolf {
         // that no table was supplied, which probe() reports as Unknown instead of zero.
         std::map<SingerKey, std::set<std::string>> singerPhonemes;
 
+        // Raw per-stage model tables, keyed by the singer. The two maps describe the same
+        // inventory and the setters keep at most one of them per singer.
+        std::map<SingerKey, std::vector<std::set<std::string>>> singerPhonemeTables;
+
         // Maximum number of missing phonemes that probe() returns. The list serves as examples
         // for display, not as an inventory.
         static constexpr std::size_t MISSING_SHOWN = 16;
@@ -307,12 +311,32 @@ namespace wolf {
             if (language.phonemes.empty()) {
                 return; // no declared inventory to measure against
             }
-            const auto table = singerPhonemes.find(key);
-            if (table == singerPhonemes.end()) {
+            const auto tables = singerPhonemeTables.find(key);
+            const auto flat = singerPhonemes.find(key);
+            const bool useTables =
+                tables != singerPhonemeTables.end() &&
+                std::any_of(tables->second.begin(), tables->second.end(),
+                            [](const std::set<std::string> &stage) { return !stage.empty(); });
+            if (!useTables && flat == singerPhonemes.end()) {
                 return; // no table supplied
             }
             for (const auto &phoneme : language.phonemes) {
-                if (table->second.count(phoneme) != 0) {
+                bool covered = false;
+                if (useTables) {
+                    // The model input tries "language/phoneme" first and bare "phoneme" second.
+                    // A stage that has neither cannot consume the phoneme, so every nonempty
+                    // stage must accept it. Empty stages carry no table and are ignored.
+                    const auto tagged = language.handle + "/" + phoneme;
+                    covered = std::all_of(
+                        tables->second.begin(), tables->second.end(),
+                        [&](const std::set<std::string> &stage) {
+                            return stage.empty() || stage.count(tagged) != 0 ||
+                                   stage.count(phoneme) != 0;
+                        });
+                } else {
+                    covered = flat->second.count(phoneme) != 0;
+                }
+                if (covered) {
                     continue;
                 }
                 if (status.missingPhonemes.size() < MISSING_SHOWN) {
@@ -688,6 +712,11 @@ namespace wolf {
                 it = present.count(it->first) != 0 ? std::next(it)
                                                    : m_impl->singerPhonemes.erase(it);
             }
+            for (auto it = m_impl->singerPhonemeTables.begin();
+                 it != m_impl->singerPhonemeTables.end();) {
+                it = present.count(it->first) != 0 ? std::next(it)
+                                                   : m_impl->singerPhonemeTables.erase(it);
+            }
             // Idle entries are destroyed now, and lent entries are destroyed when they return.
             // Emptying the pool immediately would destroy an executive during a conversion, and
             // hosts rescan during editing.
@@ -810,6 +839,29 @@ namespace wolf {
         }
         m_impl->singerPhonemes[keyOf(*entry)] =
             std::set<std::string>(phonemes.begin(), phonemes.end());
+        m_impl->singerPhonemeTables.erase(keyOf(*entry));
+    }
+
+    void LinguistSession::setSingerPhonemeTables(
+        const SingerRef &singer, std::vector<std::vector<std::string>> tables) {
+        std::lock_guard<std::mutex> guard(m_impl->mutex);
+        bool ambiguous = false;
+        auto entry = m_impl->catalog->find(singer, ambiguous);
+        if (entry == nullptr) {
+            logCategory().srtWarning(
+                "setSingerPhonemeTables ignored for %1: %2", singer.locator.toString(),
+                ambiguous ? "several versions of this singer are loaded; name one"
+                          : "no such singer in the current catalog");
+            return;
+        }
+        const auto key = keyOf(*entry);
+        std::vector<std::set<std::string>> stages;
+        stages.reserve(tables.size());
+        for (auto &table : tables) {
+            stages.emplace_back(table.begin(), table.end());
+        }
+        m_impl->singerPhonemeTables[key] = std::move(stages);
+        m_impl->singerPhonemes.erase(key);
     }
 
     srt::Expected<void> LinguistSession::warm(const SingerRef &singer, std::string_view language) {

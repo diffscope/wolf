@@ -36,6 +36,8 @@ srt::Expected<std::unique_ptr<Api::Linguist::L1::ConvertResult>>
             const Api::Linguist::L1::ConvertInput &input,
             const CancelToken &token = CancelToken());
 void setSingerPhonemes(const SingerRef &singer, std::vector<std::string> phonemes);
+void setSingerPhonemeTables(const SingerRef &singer,
+                            std::vector<std::vector<std::string>> tables);
 std::vector<std::string> reservedMarkers() const;
 void setReservedMarkers(std::vector<std::string> markers);
 ```
@@ -76,9 +78,11 @@ refresh() ──► Cold ──warm()/convert() 成功──► Ready
 
 **负缓存保存错误对象本身**（`srt::Error`），而非其文本。命中时 `warm()` 与 `convert()` 返回与首次失败相同的错误码与因果链，同一歌手的其他语言不受影响。`probe()` 把缓存的失败渲染成 `reason` 时给出错误码的 kind 与整条 cause 链，message 本身已是该 code 的罐头文本时省略 kind。加载器已经说明白的诊断（例如路由目标不是 linguist 贡献），再包装一层只会增加排查成本。
 
-**`probe()` 报告不可用的五种情形**：歌手歧义、目录中没有该歌手、该歌手未声明该语言、命中负缓存、语言把清单声明为全集而歌手一个音素都不覆盖。最后一条是会话唯一的覆盖度判据：**零覆盖是错误路由，不是降级路由**，其他比例一律上报给宿主，会话不设阈值。
+**`probe()` 报告不可用的五种情形**：歌手歧义、目录中没有该歌手、该歌手未声明该语言、命中负缓存、语言把清单声明为全集而歌手一个音素都不覆盖。最后一条是会话唯一的覆盖度判据：对**全集**清单，**零覆盖是错误路由，不是降级路由**，其他比例一律上报给宿主，会话不设阈值。
 
-**覆盖度三项**：`coverageKind` 区分 `Unknown`（宿主未给音素表，或语言未声明清单，不等同于覆盖度为零）、`Exact`、`Lower`（语言声明 openSet，清单与比例都是下界）。`missingPhonemes` 是歌手无法演唱的声明音素，至多 16 条，用于展示而不是清点。`maxDepth` 与 `hasSeparatePronunciationLayer` 描述组合声明的形状，与目录条目的同名字段同值，读取前应先看 `readiness`。
+**覆盖度按声明的语言计算**。宿主有两组入口：`setSingerPhonemes()` 给出一张对所有语言通用的平面表，`setSingerPhonemeTables()` 给出每个模型阶段的原始键表（`language/phoneme` 或裸 `phoneme`）。对语言 L 与音素 p，只有每个非空阶段表都含 `L/p` 或裸 p 时才认为可唱，即模型输入先查 `L/p` 再查裸 p 的顺序；裸键因此是没有本语言标记时的通用兜底，带标记的键只覆盖本语言。空阶段表忽略，全部为空按「未给表」处理。两个入口对同一歌手互相替换，表随歌手留在目录中，歌手卸载并 `refresh()` 后释放。
+
+**覆盖度三项**：`coverageKind` 区分 `Unknown`（宿主未给音素表，或语言未声明清单，或提供的阶段表全为空，不等同于覆盖度为零）、`Exact`、`Lower`（语言声明 openSet，清单与比例都是下界）。`Lower` 的零覆盖只表示声明的下界里没有可唱音素，不等于路由必然不可用，会话仍报 `Cold` 或 `Ready` 并交给宿主决定，`LinguistSession.h` 的 `CoverageKind::Lower` 是这一语义的权威说明。`missingPhonemes` 是歌手无法演唱的声明音素，至多 16 条，用于展示而不是清点。`maxDepth` 与 `hasSeparatePronunciationLayer` 描述组合声明的形状，与目录条目的同名字段同值，读取前应先看 `readiness`。
 
 **执行体创建失败只把该 (歌手, 语言) 记为不可用。** 包仍处于已加载状态，目录不变，同一歌手的其他语言照常可用，宿主不需要因此重装或重扫。这类失败因此不走加载级通道（见 [LinguistRuntime.md](LinguistRuntime.md) 的「会话期失败」）。
 
