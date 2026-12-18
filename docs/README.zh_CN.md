@@ -48,7 +48,7 @@ feature 清单与默认值以 `scripts/vcpkg-manifest/vcpkg.json` 为准，那�
 - `onnx`：经由 `synthrt-main[onnx]` 提供 ONNX Runtime，模型后端的 `multig2p-onnx` 变体在运行期需要它。
 - `lang-packages`：经由 `wolf-lang-packages` 端口安装已发布的语言包，供读取真实包的测试使用。
 - `multi`：经由 `wolf-lang-packages[multi]` 安装共享多语言 G2P 模型后端包，同时带入端口的缺省包。
-- `eng`：经由 `wolf-lang-packages[eng]` 安装英语语言包，同时带入端口的缺省包。
+- `eng`：经由 `wolf-lang-packages[eng]` 安装英语语言包，同时带入多语言模型后端与端口的缺省包。
 - `tests`：引入 Boost.Test。
 
 ## 测试

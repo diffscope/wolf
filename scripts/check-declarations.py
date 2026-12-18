@@ -259,12 +259,14 @@ def unbounded_chain(declaration: dict) -> bool:
 
 
 def check_chain_configuration(declaration: dict, where: str, errors: list) -> None:
-    """Checks the pipe-chain configuration rules that decide whether the package loads.
+    """Checks the pipe-chain configuration rules that this lint mirrors.
 
     A verify step needs an entries key, and an empty entries array is valid: it classifies every
     word as copy. A model step batchSize, when present, must be a positive integer that fits an
     int. Malformed configuration, steps and params are reported as errors instead of raised, so the
-    remaining declarations of the package are still checked.
+    remaining declarations of the package are still checked. This is a partial mirror: other
+    chain loader rules such as step ordering, duplicate roles and entry structure remain checked
+    only by the loader.
     """
     if declaration.get("variant") != "pipe-chain":
         return

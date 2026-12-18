@@ -48,7 +48,7 @@ The features and their defaults are defined in `scripts/vcpkg-manifest/vcpkg.jso
 - `onnx`: adds ONNX Runtime through `synthrt-main[onnx]`, which the model-backed `multig2p-onnx` variant needs at run time.
 - `lang-packages`: installs the published language packages through the `wolf-lang-packages` port, for the tests that read real packages.
 - `multi`: installs the shared multilingual G2P backend package through `wolf-lang-packages[multi]`, together with the port's default packages.
-- `eng`: installs the English language package through `wolf-lang-packages[eng]`, together with the port's default packages.
+- `eng`: installs the English language package through `wolf-lang-packages[eng]`, together with the multilingual backend and the port's default packages.
 - `tests`: adds Boost.Test.
 
 ## Tests

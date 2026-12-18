@@ -26,9 +26,9 @@ jobs:
             # port pins, which is the only step that touches those URLs and SHA512 values.
             # The multi and eng features add the port's non-default shared G2P model backend and
             # English package, so the install covers every dependency of the pinned voicebank
-            # snapshot. It exercises test_ConvertedPackages and the pinned voicebank check. Cases
-            # that need the generated voicebank fixture, which this workflow never generates,
-            # still skip here.
+            # snapshot. It exercises test_ConvertedPackages and the Python pinned voicebank
+            # unittest (test_pinned_voicebank_fixture.py). Cases that need the generated voicebank
+            # fixture, which this workflow never generates, still skip here.
             features: |
               --x-feature=onnx
               --x-feature=tests

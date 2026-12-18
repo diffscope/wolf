@@ -264,7 +264,7 @@ wolf 与 synthrt 共用 `stdware/vcpkg-overlay`。该 overlay 不是子模块，
 - `onnx`：引入 `synthrt-main[onnx]`，构建需要 dsinfer 与 ONNX Runtime 驱动的模型后端变体。
 - `lang-packages`：引入 `wolf-lang-packages` 且不指定 feature，因此安装端口的缺省 feature，即 `cmn`、`jpn`、`yue`、`zxx` 与依赖附带的 `pinyin`。
 - `multi`：引入 `wolf-lang-packages[multi]`，安装共享多语言 G2P 模型后端。依赖不关闭缺省 feature，因此同时带入端口的缺省包。
-- `eng`：引入 `wolf-lang-packages[eng]`，安装英语语言包。依赖同样带入端口的缺省包。
+- `eng`：引入 `wolf-lang-packages[eng]`，安装英语语言包。端口的 `eng` 依赖 `multi`，因此同时带入多语言模型后端与端口的缺省包。
 - `tests`：引入 `boost-test`。
 
 不启用 `lang-packages`、`multi` 与 `eng` 的常规构建**不下载任何包数据**。根 `CMakeLists.txt` 定义缓存变量 `WOLF_LANG_PACKAGES_SOURCE`（缺省为空）：该变量为空时执行 `find_package(wolf-lang-packages CONFIG QUIET)`，找到时以其 `WOLF_LANG_PACKAGES_DIR` 为值。两者皆无时**配置不失败**，只输出提示，依赖数据的测试将跳过。把它指向一份本机解包副本时，不查找 config 包，也不经过端口，离线环境无需网络。
