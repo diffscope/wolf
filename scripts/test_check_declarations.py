@@ -65,6 +65,11 @@ STRICTER_THAN_THE_LOADER = {
     # A singer language routed to a module that is not a linguist. The loader refuses it only when a
     # linguist provider is loaded in the same transaction, which this package does not cause.
     "singer-inference-route": [],
+    # A singer language handle outside the ISO 639-3 grammar. The loader's singer language reader
+    # requires only a non-empty key and checks that the role exists; it applies no handle grammar
+    # to the map key, so the lint rejects a malformed key directly instead of leaving it to a
+    # later language comparison.
+    "singer-language-handle": [],
 }
 
 
@@ -118,11 +123,11 @@ def s2p_package(root: Path, name: str, variant: str, table=None) -> Path:
     return package
 
 
-def chain_package(root: Path, name: str, configuration) -> Path:
+def chain_package(root: Path, name: str, configuration, exports=None) -> Path:
     """Writes a minimal package whose only inference declaration is a pipe-chain, and returns it.
 
     The configuration is written as given, so a test can supply both valid steps and malformed
-    shapes.
+    shapes. \a exports replaces the default language declaration when it is given.
     """
     package = root / name
     (package / "inferences" / "g2p").mkdir(parents=True)
@@ -132,11 +137,74 @@ def chain_package(root: Path, name: str, configuration) -> Path:
         "contributions": {
             "inference": [{"id": "g2p", "path": "./inferences/g2p/inference.json"}],
         }}))
+    if exports is None:
+        exports = {"languages": [{"language": "eng", "scheme": "arpabet"}]}
     (package / "inferences" / "g2p" / "inference.json").write_text(json.dumps({
         "interface": "org.openvpi.wolf.inference.G2P", "level": 1, "variant": "pipe-chain",
-        "exports": {"languages": [{"language": "eng", "scheme": "arpabet"}]},
-        "configuration": configuration}))
+        "exports": exports, "configuration": configuration}))
     return package
+
+
+def singer_package(root: Path, name: str, exports=None, imports=None) -> Path:
+    """Writes a minimal package whose only declaration is a stub singer, and returns it.
+
+    \a exports is written when it is not None, so a caller can also leave the key out. \a imports
+    defaults to one linguist role named lang/a.
+    """
+    package = root / name
+    (package / "singers" / "s").mkdir(parents=True)
+    (package / "desc.json").write_text(json.dumps({
+        "$version": "1.0", "id": f"wolf/test-{name}", "version": "1.0.0.0",
+        "runtimeLevel": 1,
+        "contributions": {
+            "singer": [{"id": "s", "path": "./singers/s/singer.json"}],
+        }}))
+    declaration = {
+        "interface": "org.openvpi.wolf.test.Singer", "level": 1, "variant": "stub",
+        "imports": imports if imports is not None else [{"role": "lang/a", "ref": ":linguist/x"}],
+    }
+    if exports is not None:
+        declaration["exports"] = exports
+    (package / "singers" / "s" / "singer.json").write_text(json.dumps(declaration))
+    return package
+
+
+def linguist_package(root: Path, name: str, exports) -> Path:
+    """Writes a minimal package whose only declaration is a valid linguist, and returns it.
+
+    The g2p import names a contribution that is not present, which the lint skips because the
+    target is unresolved. That keeps the test focused on the exports block of the linguist.
+    """
+    package = root / name
+    (package / "linguists" / "x").mkdir(parents=True)
+    (package / "desc.json").write_text(json.dumps({
+        "$version": "1.0", "id": f"wolf/test-{name}", "version": "1.0.0.0",
+        "runtimeLevel": 1,
+        "contributions": {
+            "linguist": [{"id": "zxx-passthrough", "path": "./linguists/x/linguist.json"}],
+        }}))
+    (package / "linguists" / "x" / "linguist.json").write_text(json.dumps({
+        "interface": "org.openvpi.wolf.linguist.WolfLinguist", "level": 1, "variant": "wolf",
+        "language": "zxx", "scheme": "passthrough", "exports": exports,
+        "configuration": {},
+        "imports": [{"role": "linguist/g2p", "ref": ":inference/g"}]}))
+    return package
+
+
+def stricter_package(root: Path, name: str) -> Path:
+    """Returns the package for one STRICTER_THAN_THE_LOADER entry.
+
+    A generated fixture is used as it is. A rule whose package is not worth a permanent fixture
+    is built in \a root instead, because that package has to stay out of loader-verdicts.json:
+    the loader verdicts record packages opened by the C++ tests, and only generated fixtures have
+    such a record.
+    """
+    if (FIXTURES / name / "desc.json").is_file():
+        return FIXTURES / name
+    if name == "singer-language-handle":
+        return singer_package(root, name, {"languages": {"cmnx": "lang/a"},
+                                           "defaultLanguage": "cmnx"})
+    raise FileNotFoundError(name)
 
 
 class Lint(unittest.TestCase):
@@ -192,10 +260,198 @@ class Lint(unittest.TestCase):
         self.assertEqual(present, recorded)
 
     def test_packages_the_lint_refuses_beyond_the_loader(self):
-        for name, companions in STRICTER_THAN_THE_LOADER.items():
-            with self.subTest(package=name):
-                result = lint(package_path(name), *map(package_path, companions))
-                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for name, companions in STRICTER_THAN_THE_LOADER.items():
+                with self.subTest(package=name):
+                    result = lint(stricter_package(root, name),
+                                  *map(package_path, companions))
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_singer_language_handle_must_be_an_iso_code(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            package = singer_package(Path(scratch), "singer-handle",
+                                     {"languages": {"cmnx": "lang/a"},
+                                      "defaultLanguage": "cmnx"})
+            result = lint(package)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("language handle 'cmnx' is not an ISO 639-3 code", result.stdout)
+
+    def test_a_singer_exports_map_follows_the_loader(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cases = {
+                "default-only": ({"defaultLanguage": "cmn"},
+                                 "defaultLanguage is not a key of languages"),
+                "default-number": ({"defaultLanguage": 7},
+                                   "defaultLanguage must be a string"),
+                "exports-array": ([], "exports must be an object"),
+                "languages-not-object": ({"languages": ["cmn"]},
+                                         "languages must map language handles to import roles"),
+                "role-not-string": ({"languages": {"cmn": 7}},
+                                    "languages must map language handles to import roles"),
+                "role-missing": ({"languages": {"cmn": "lang/b"}, "defaultLanguage": "cmn"},
+                                 "nonexistent import role"),
+            }
+            for name, (exports, expected) in cases.items():
+                with self.subTest(case=name):
+                    result = lint(singer_package(root, name, exports))
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stdout)
+            accepted = {
+                "exports-absent": None,
+                "exports-empty": {},
+                "languages-empty": {"languages": {}},
+                "valid": {"languages": {"cmn": "lang/a"}, "defaultLanguage": "cmn"},
+            }
+            for name, exports in accepted.items():
+                with self.subTest(case=name):
+                    result = lint(singer_package(root, name, exports))
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("0 error(s)", result.stdout)
+
+    def test_a_string_set_given_by_path_is_read_like_the_loader(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cases = {
+                "duplicate": (["a", "a"], "entries must be unique"),
+                "empty-entry": (["a", ""], "entries must be nonempty strings"),
+                "not-array": ({"a": 1}, "must be an array or a path to one"),
+                "invalid-json": ("not json", "does not contain valid JSON"),
+            }
+            for name, (content, expected) in cases.items():
+                with self.subTest(case=name):
+                    package = linguist_package(root, f"phonemes-{name}",
+                                               {"phonemes": "list.json", "openSet": True})
+                    path = package / "linguists" / "x" / "list.json"
+                    path.write_text(content if isinstance(content, str) else json.dumps(content))
+                    result = lint(package)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stdout)
+            result = lint(linguist_package(root, "phonemes-missing",
+                                           {"phonemes": "nope.json", "openSet": True}))
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("exports.phonemes file not found", result.stdout)
+            valid = linguist_package(root, "phonemes-valid",
+                                     {"phonemes": "list.json", "openSet": True})
+            (valid / "linguists" / "x" / "list.json").write_text(json.dumps(["a", "b"]))
+            result = lint(valid)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("0 error(s)", result.stdout)
+
+            chain = {"formatVersion": 1, "steps": [
+                {"step": "fallback",
+                 "params": {"useOriginal": False, "defaultPronunciation": "a"}}]}
+            symbol_cases = {
+                "symbols-missing": (None, "exports.symbols file not found"),
+                "symbols-duplicate": (["a", "a"], "entries must be unique"),
+            }
+            for name, (content, expected) in symbol_cases.items():
+                with self.subTest(case=name):
+                    exports = {"languages": [{"language": "eng", "scheme": "arpabet"}],
+                               "symbols": ("missing-symbols.json" if content is None
+                                           else "symbols.json")}
+                    package = chain_package(root, name, chain, exports)
+                    if content is not None:
+                        (package / "inferences" / "g2p" / "symbols.json").write_text(
+                            json.dumps(content))
+                    result = lint(package)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stdout)
+            valid = chain_package(root, "symbols-valid", chain, {
+                "languages": [{"language": "eng", "scheme": "arpabet"}],
+                "symbols": "symbols.json"})
+            (valid / "inferences" / "g2p" / "symbols.json").write_text(json.dumps(["a", "b"]))
+            result = lint(valid)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("0 error(s)", result.stdout)
+
+    def test_a_linguist_role_target_must_have_the_expected_contract_level(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for name, level in (("level-1", 1), ("level-2", 2)):
+                with self.subTest(level=level):
+                    package = root / name
+                    (package / "linguists" / "x").mkdir(parents=True)
+                    (package / "inferences" / "g").mkdir(parents=True)
+                    (package / "desc.json").write_text(json.dumps({
+                        "$version": "1.0", "id": f"wolf/test-{name}", "version": "1.0.0.0",
+                        "runtimeLevel": 1,
+                        "contributions": {
+                            "linguist": [{"id": "zxx-passthrough",
+                                          "path": "./linguists/x/linguist.json"}],
+                            "inference": [{"id": "g", "path": "./inferences/g/inference.json"}],
+                        }}))
+                    (package / "inferences" / "g" / "inference.json").write_text(json.dumps({
+                        "interface": "org.openvpi.wolf.inference.G2P", "level": level,
+                        "variant": "pipe-chain",
+                        "exports": {"languages": [{"language": "zxx", "scheme": "passthrough"}]},
+                        "configuration": {"formatVersion": 1, "steps": [
+                            {"step": "fallback",
+                             "params": {"useOriginal": False,
+                                        "defaultPronunciation": "a"}}]}}))
+                    (package / "linguists" / "x" / "linguist.json").write_text(json.dumps({
+                        "interface": "org.openvpi.wolf.linguist.WolfLinguist", "level": 1,
+                        "variant": "wolf", "language": "zxx", "scheme": "passthrough",
+                        "exports": {"phonemes": []}, "configuration": {},
+                        "imports": [{"role": "linguist/g2p", "ref": ":inference/g"}]}))
+                    result = lint(package)
+                    if level == 1:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn("0 error(s)", result.stdout)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn("contract identity", result.stdout)
+                        self.assertIn("incompatible contract", result.stdout)
+
+    def test_a_version_component_must_fit_a_signed_int(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cases = {
+                "overflow": ("4294967296.0.0.0", "version is not representable"),
+                "component-overflow": ("1.4294967296", "version is not representable"),
+                "int-max": ("2147483647.0.0.0", None),
+            }
+            for name, (version, expected) in cases.items():
+                with self.subTest(case=name):
+                    package = root / name
+                    package.mkdir()
+                    (package / "desc.json").write_text(json.dumps({
+                        "$version": "1.0", "id": f"wolf/test-{name}", "version": version,
+                        "runtimeLevel": 1}))
+                    result = lint(package)
+                    if expected is None:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn("0 error(s)", result.stdout)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn(expected, result.stdout)
+            package = root / "dependency-overflow"
+            package.mkdir()
+            (package / "desc.json").write_text(json.dumps({
+                "$version": "1.0", "id": "wolf/test-dependency-overflow", "version": "1.0.0.0",
+                "runtimeLevel": 1,
+                "dependencies": [{"id": "wolf/test-target",
+                                  "version": "4294967296.0.0.0"}]}))
+            result = lint(package)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("version is not representable", result.stdout)
+
+    def test_a_pipe_chain_configuration_rejects_unknown_top_level_keys(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            valid = {"formatVersion": 1, "steps": [
+                {"step": "fallback",
+                 "params": {"useOriginal": False, "defaultPronunciation": "a"}}]}
+            result = lint(chain_package(root, "known-keys", valid))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("0 error(s)", result.stdout)
+            result = lint(chain_package(root, "unknown-key", {**valid, "unexpected": 1}))
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("unknown chain configuration key: unexpected", result.stdout)
+            result = lint(FIXTURES / "pinyin-rollback")
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("unknown chain configuration key: thisKeyDoesNotExist", result.stdout)
 
     def test_a_dependency_must_name_the_compatibility_floor(self):
         # The loader rejects the first because no installed version satisfies it, and resolves the

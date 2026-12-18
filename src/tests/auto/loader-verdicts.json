@@ -12,6 +12,9 @@
         "the lint cannot detect from the declarations is listed under refusedByTheLoaderOnly,",
         "together with that reason.",
         "",
+        "The lint mirrors the pipe-chain configuration top-level keys formatVersion and steps, so a",
+        "package whose chain configuration adds an unknown key belongs under refused.",
+        "",
         "A package listed with requires is checked only in a build that includes that plugin."
     ],
     "refused": {
@@ -24,6 +27,7 @@
         "no-scheme": {},
         "options-nonempty": {},
         "pair-mismatch": {},
+        "pinyin-rollback": {},
         "singer-bad-default": {},
         "singer-bad-role": {},
         "singer-bad-shape": {},
@@ -35,7 +39,6 @@
         "compat-consumer-too-new": "Rejected because no installed package satisfies its dependency. The lint rejects it only if compat-provider is linted together with it; the lint tests cover that case separately.",
         "lang-model": "Depends on wolf/g2p-multi, a converted package that is not among the test packages.",
         "multi-scheme": "A DataOnly fixture whose import targets are deliberately absent; only a full load detects the missing targets.",
-        "pinyin-rollback": "Its chain configuration contains an unknown key. The lint validates exports and import options but not the configuration of each variant.",
         "singer-model": "Depends on a package that depends on wolf/g2p-multi, which is not among the test packages.",
         "singer-none": "A DataOnly fixture whose import targets are deliberately absent; only a full load detects the missing targets.",
         "singer-ok": "A DataOnly fixture whose import targets are deliberately absent; only a full load detects the missing targets.",

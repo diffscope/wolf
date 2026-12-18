@@ -14,22 +14,33 @@ checks in that list compare declarations against the phoneme tables of a voiceba
 belong to the editor at run time and are outside the scope of a packaging pass.
 
 Each finding is an error or a warning. Errors correspond to conditions the loader rejects: schema
-violations, missing identity fields and roles, invalid package ids and versions, a malformed singer
-language map, a linguist role whose target implements the wrong interface, a G2P or S2P member that
-does not declare the language pair of its linguist (domain contract §5.3), a singer language
-whose target is not a linguist of that language, and a pipe-chain verify step without entries or
-model step with an invalid batchSize. Checks that require the target of an import run
-only if the target package is among the packages given on the command line, and are skipped
-otherwise, because an unresolved target cannot be checked without guessing. Warnings report
-conventions the loader does not enforce, and declarations of contracts for which this script has no
-schema.
+violations, missing identity fields and roles, invalid package ids and versions, a version
+component that does not fit a signed 32-bit integer, a malformed singer language map (exports that
+is not an object, a defaultLanguage that is not a string or not a key of languages, a languages
+map with a non-string role or a role the singer does not import, and a malformed reservedPhonemes
+list), a linguist role whose target has a different contract identity (interface or level), a G2P
+or S2P member that does not declare the language pair of its linguist (domain contract §5.3), a
+singer language whose target is not a linguist of that language, a string set given as a path
+whose file is missing, is not valid JSON, is not an array or contains empty or repeated entries
+(exports.phonemes of a linguist, exports.symbols of a G2P, exports.phonemes of an S2P and
+exports.knownPhonemes of an Onset), a pipe-chain configuration with an unknown top-level key, a
+verify step without entries, and a model step with an invalid batchSize. Checks that require the
+target of an import run only if the target package is among the packages given on the command
+line, and are skipped otherwise, because an unresolved target cannot be checked without guessing.
+Warnings report conventions the loader does not enforce, and declarations of contracts for which
+this script has no schema.
 
-Two rules are reported as errors although the loader accepts the package. The first is the
-dependency floor (check_dependencies): a dependency on any version other than the compatibility
-floor of its target resolves at present but fails to resolve after the next revision of the target,
-so the lint rejects it before publication. The second is a singer language routed to a module that
-is not a linguist: the loader rejects it only if a linguist provider is loaded in the same
-transaction, and accepts it otherwise.
+Three rules are reported as errors although the loader does not reject the package at the same
+point. The first is the dependency floor (check_dependencies): a dependency on any version other
+than the compatibility floor of its target resolves at present but fails to resolve after the next
+revision of the target, so the lint rejects it before publication. The second is a singer language
+routed to a module that is not a linguist: the loader rejects it only if a linguist provider is
+loaded in the same transaction, and accepts it otherwise. The third is a singer language handle
+outside the ISO 639-3 grammar: the loader's singer language reader requires only a non-empty key
+and leaves the handle grammar to the linguist target, so the lint rejects a malformed key directly.
+
+The chain configuration mirror is partial: the formatVersion field, step ordering, duplicate
+model roles and entry structure remain checked only by the loader.
 
 An unreadable declaration, or a declaration without a field the script reads, is reported as an
 error naming the file instead of terminating the run with a traceback.
@@ -223,6 +234,15 @@ class PackageSet:
 INT_MAX = 2147483647
 
 
+def is_representable_version(version) -> bool:
+    """Returns whether a parsed version has components that fit the loader's storage.
+
+    The loader reads each component into a signed 32-bit int. A version whose digits pass the
+    syntax check but whose component exceeds that range fails as "version is not representable".
+    """
+    return version is not None and all(component <= INT_MAX for component in version)
+
+
 def chain_steps(declaration: dict) -> list:
     """Returns the object steps of a pipe-chain with their indices, or an empty list.
 
@@ -261,12 +281,12 @@ def unbounded_chain(declaration: dict) -> bool:
 def check_chain_configuration(declaration: dict, where: str, errors: list) -> None:
     """Checks the pipe-chain configuration rules that this lint mirrors.
 
-    A verify step needs an entries key, and an empty entries array is valid: it classifies every
-    word as copy. A model step batchSize, when present, must be a positive integer that fits an
-    int. Malformed configuration, steps and params are reported as errors instead of raised, so the
-    remaining declarations of the package are still checked. This is a partial mirror: other
-    chain loader rules such as step ordering, duplicate roles and entry structure remain checked
-    only by the loader.
+    A configuration may contain only the top-level keys formatVersion and steps. A verify step
+    needs an entries key, and an empty entries array is valid: it classifies every word as copy.
+    A model step batchSize, when present, must be a positive integer that fits an int. Malformed
+    configuration, steps and params are reported as errors instead of raised, so the remaining
+    declarations of the package are still checked. This is a partial mirror: the formatVersion
+    field, step ordering, duplicate roles and entry structure remain checked only by the loader.
     """
     if declaration.get("variant") != "pipe-chain":
         return
@@ -274,6 +294,9 @@ def check_chain_configuration(declaration: dict, where: str, errors: list) -> No
     if not isinstance(configuration, dict):
         errors.append(f"{where}: chain configuration must be an object")
         return
+    for key in configuration:
+        if key not in ("formatVersion", "steps"):
+            errors.append(f"{where}: unknown chain configuration key: {key}")
     steps = configuration.get("steps")
     if not isinstance(steps, list):
         errors.append(f"{where}: chain configuration steps must be an array")
@@ -447,10 +470,11 @@ def check_linguist_targets(declaration: dict, directory: Path, packages: Package
                            errors: list) -> None:
     """Applies the checks of the loader's import validator to each member of a linguist composition.
 
-    The target of each role must implement the contract that the role names, and a G2P or S2P
-    member that declares exports.languages must include the language pair of the linguist (domain
-    contract §5.3). A member without exports.languages is exempt from the static match. Mirrors
-    validateLinguistRole() and validateLanguageMatch() in the wolf provider.
+    The target of each role must implement the contract that the role names at the Level 1 of
+    the published contract, and a G2P or S2P member that declares exports.languages must include
+    the language pair of the linguist (domain contract §5.3). A member without exports.languages
+    is exempt from the static match. Mirrors validateLinguistRole() and validateLanguageMatch()
+    in the wolf provider.
     """
     pair = {"language": declaration.get("language"), "scheme": declaration.get("scheme")}
     for item in imports_of(declaration):
@@ -466,6 +490,14 @@ def check_linguist_targets(declaration: dict, directory: Path, packages: Package
             errors.append(f"{where}: role {role} leads to {item.get('ref')}, whose interface is "
                           f"{interface!r} rather than {expected}")
             continue
+        expected_level = next(level for identity, level in CONTRACTS if identity == expected)
+        level = target.get("level")
+        if isinstance(level, bool) or level != expected_level:
+            errors.append(f"{where}: role {role} leads to {item.get('ref')}, whose contract "
+                          f"identity is {interface!r} Level {level!r} rather than {expected} "
+                          f"Level {expected_level}; the loader rejects this target as an "
+                          f"incompatible contract")
+            continue
         if role not in (ROLE_G2P, ROLE_S2P):
             continue
         exports = target.get("exports", {})
@@ -479,12 +511,16 @@ def check_linguist_targets(declaration: dict, directory: Path, packages: Package
 
 def check_singer_languages(declaration: dict, grammar: IdentityGrammar, where: str,
                            errors: list) -> None:
-    """Checks the shape that the loader requires of a singer's language map, if the declaration
-    has a language map.
+    """Checks the singer language map and reservedPhonemes with the loader's rules.
 
     The language map is part of the DiffSinger singer exports, where the loader reads it. The
     loader ignores a map at the declaration root or inside configuration, so the lint reports
-    fields in either place.
+    fields in either place. The shape checks mirror readLanguages() and readReservedPhonemes() in
+    src/lib/Linguist/SingerLanguages.cpp: exports must be an object when present, languages maps
+    non-empty handles to import roles the singer declares, defaultLanguage is a string and a key
+    of a non-empty languages map, and reservedPhonemes holds distinct non-empty strings. The ISO
+    639-3 grammar on a language handle is this lint's own rule; the loader accepts any non-empty
+    key.
     """
     for field in ("languages", "defaultLanguage", "reservedPhonemes"):
         if field in declaration:
@@ -495,7 +531,10 @@ def check_singer_languages(declaration: dict, grammar: IdentityGrammar, where: s
             if field in configuration:
                 errors.append(f"{where}: {field} belongs in exports, not in configuration")
     exports = declaration.get("exports")
+    if exports is None:
+        return
     if not isinstance(exports, dict):
+        errors.append(f"{where}: singer exports must be an object")
         return
     reserved = exports.get("reservedPhonemes")
     if reserved is not None:
@@ -504,23 +543,35 @@ def check_singer_languages(declaration: dict, grammar: IdentityGrammar, where: s
             errors.append(f"{where}: reservedPhonemes must be an array of non-empty strings")
         elif len(set(reserved)) != len(reserved):
             errors.append(f"{where}: reservedPhonemes contains a duplicate token")
-    if "languages" not in exports:
-        return
-    languages = exports["languages"]
-    if not isinstance(languages, dict):
-        errors.append(f"{where}: languages must map language handles to import roles")
-        return
-    roles = {item.get("role") for item in imports_of(declaration)}
-    for handle, role in languages.items():
-        if not grammar.is_language(handle):
-            errors.append(f"{where}: language handle {handle!r} is not an ISO 639-3 code")
-        if not isinstance(role, str) or role not in roles:
-            errors.append(f"{where}: language {handle} routes to role {role!r}, which does not exist")
-    default = exports.get("defaultLanguage")
-    if languages and not isinstance(default, str):
+
+    roles = {item.get("role") for item in imports_of(declaration)
+             if isinstance(item.get("role"), str)}
+    declared = None
+    if "languages" in exports:
+        languages = exports["languages"]
+        if not isinstance(languages, dict):
+            errors.append(f"{where}: languages must map language handles to import roles")
+        else:
+            declared = languages
+            for handle, role in languages.items():
+                if (not isinstance(handle, str) or not handle
+                        or not isinstance(role, str) or not role):
+                    errors.append(f"{where}: languages must map language handles to import roles")
+                    continue
+                if not grammar.is_language(handle):
+                    errors.append(f"{where}: language handle {handle!r} is not an ISO 639-3 code")
+                if role not in roles:
+                    errors.append(f"{where}: language {handle} refers to a nonexistent import "
+                                  f"role: {role}")
+
+    if "defaultLanguage" in exports:
+        default = exports["defaultLanguage"]
+        if not isinstance(default, str):
+            errors.append(f"{where}: defaultLanguage must be a string")
+        elif declared is None or default not in declared:
+            errors.append(f"{where}: defaultLanguage is not a key of languages: {default}")
+    elif declared:
         errors.append(f"{where}: a singer that declares languages must declare defaultLanguage")
-    elif isinstance(default, str) and default not in languages:
-        errors.append(f"{where}: defaultLanguage {default!r} is not among the declared languages")
 
 
 def check_singer_targets(declaration: dict, directory: Path, packages: PackageSet, where: str,
@@ -557,6 +608,57 @@ def check_singer_targets(declaration: dict, directory: Path, packages: PackageSe
                           f"is {target.get('language')!r}")
 
 
+# The string set each export schema carries, keyed by schema prefix. The loader reads these fields
+# through readStringSet() in src/util/linguistutil/ManifestValues.cpp; a string names a JSON file
+# relative to the declaration, whose array must hold non-empty unique strings.
+STRING_SET_FIELDS = {
+    "linguist-1": "phonemes",
+    "g2p-1": "symbols",
+    "s2p-1": "phonemes",
+    "onset-1": "knownPhonemes",
+}
+
+
+def check_string_set(value, field: str, base: Path, where: str, errors: list) -> None:
+    """Checks a string set given as a path the way the loader reads it.
+
+    Inline arrays are validated by the schema. A string names a JSON file relative to the
+    declaration, or an absolute path, and the file must contain an array of non-empty unique
+    strings. The loader normalizes backslashes into separators before it opens the file, so this
+    lint does the same. The messages keep the loader's wording for the entry rules so that a
+    finding names the rule the loader applies.
+    """
+    if not isinstance(value, str) or not value:
+        return
+    path = Path(value.replace("\\", "/"))
+    if not path.is_absolute():
+        path = base / path
+    if not path.is_file():
+        if path.exists():
+            errors.append(f"{where}: failed to open the exports.{field} file: {path}")
+        else:
+            errors.append(f"{where}: exports.{field} file not found: {path}")
+        return
+    try:
+        document = load_json(path)
+    except (OSError, ValueError) as error:
+        errors.append(f"{where}: the file named by exports.{field} does not contain valid JSON: "
+                      f"{error}")
+        return
+    if not isinstance(document, list):
+        errors.append(f"{where}: exports.{field} must be an array or a path to one")
+        return
+    seen = set()
+    for item in document:
+        if not isinstance(item, str) or not item:
+            errors.append(f"{where}: exports.{field} entries must be nonempty strings")
+            return
+        if item in seen:
+            errors.append(f"{where}: exports.{field} entries must be unique: {item!r}")
+            return
+        seen.add(item)
+
+
 def check_desc(desc: dict, where: str, errors: list) -> None:
     """Checks the package identity fields using the grammar the loader applies."""
     if not is_package_id(desc.get("id")):
@@ -565,9 +667,13 @@ def check_desc(desc: dict, where: str, errors: list) -> None:
     for field in ("version", "compatVersion"):
         if field == "compatVersion" and field not in desc:
             continue
-        if parse_version(desc.get(field)) is None:
+        parsed = parse_version(desc.get(field))
+        if parsed is None:
             errors.append(f"{where}: {field} {desc.get(field)!r} must be one to four dot "
                           f"separated decimal numbers without leading zeros")
+        elif not is_representable_version(parsed):
+            errors.append(f"{where}: {field} is not representable: every component must fit a "
+                          f"32-bit signed integer (at most {INT_MAX})")
     # A floor above the version describes an empty interval: no consumer could ever name a version
     # that the package both is and is compatible with. The loader rejects such a manifest outright,
     # so the lint reports it rather than letting a package reach a release.
@@ -582,10 +688,15 @@ def check_desc(desc: dict, where: str, errors: list) -> None:
             continue
         if not is_package_id(dependency.get("id")):
             errors.append(f"{where}: dependency id {dependency.get('id')!r} is not a package id")
-        if parse_version(dependency.get("version")) is None:
+        dependency_version = parse_version(dependency.get("version"))
+        if dependency_version is None:
             errors.append(f"{where}: dependency {dependency.get('id')} version "
                           f"{dependency.get('version')!r} must be one to four dot separated "
                           f"decimal numbers without leading zeros")
+        elif not is_representable_version(dependency_version):
+            errors.append(f"{where}: dependency {dependency.get('id')} version is not "
+                          f"representable: every component must fit a 32-bit signed integer "
+                          f"(at most {INT_MAX})")
 
 
 def lint_package(directory: Path, warnings: list) -> None:
@@ -696,7 +807,8 @@ def lint_package(directory: Path, warnings: list) -> None:
         # in the language map.
         exports = declaration.get("exports")
         languages = exports.get("languages") if isinstance(exports, dict) else None
-        routed = set(languages.values()) if isinstance(languages, dict) else set()
+        routed = ({role for role in languages.values() if isinstance(role, str)}
+                  if isinstance(languages, dict) else set())
         for item in declaration.get("imports", []):
             role = item.get("role")
             ref = item.get("ref", "")
@@ -727,16 +839,17 @@ def check_dependencies(packages: list, errors: list, warnings: list) -> None:
     exists: the floor alone prevents a routine repackaging from causing every published voicebank
     to fail to load.
     """
-    # check_desc already reports ids and versions that the loader rejects. A package with such an
-    # id or version is excluded from the comparisons below, which would only repeat that finding
-    # less clearly.
+    # check_desc already reports ids and versions that the loader rejects, including
+    # unrepresentable version components. A package with such an id or version is excluded from
+    # the comparisons below, which would only repeat that finding less clearly.
     known = {}
     for directory in packages:
         desc = load_json(directory / "desc.json")
         version = desc.get("version")
         compat = desc.get("compatVersion", version)
-        if (not is_package_id(desc.get("id")) or parse_version(version) is None
-                or parse_version(compat) is None):
+        if (not is_package_id(desc.get("id"))
+                or not is_representable_version(parse_version(version))
+                or not is_representable_version(parse_version(compat))):
             continue
         known[desc["id"]] = (version, compat)
 
@@ -861,6 +974,10 @@ def check_package(directory: Path, schemas: Schemas, grammar: IdentityGrammar,
             if prefix == "linguist-1":
                 check_identity(declaration, grammar, where, errors)
                 check_linguist_targets(declaration, directory, packages, where, errors)
+            field = STRING_SET_FIELDS.get(prefix)
+            exports = declaration.get("exports")
+            if field is not None and isinstance(exports, dict) and field in exports:
+                check_string_set(exports[field], field, path.parent, where, errors)
             validate(declaration.get("exports", {}),
                      schemas.resolve(f"{prefix}-exports.schema.json"), schemas,
                      f"{where} exports", errors)
