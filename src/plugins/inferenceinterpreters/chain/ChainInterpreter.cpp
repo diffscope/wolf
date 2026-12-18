@@ -708,6 +708,12 @@ namespace wolf::chain {
                 bool stopped = false;
                 const auto flush = [&]() -> srt::Expected<void> {
                     if (!run.empty()) {
+                        if (stopRequested()) {
+                            // The request can arrive after the loop's check and before the backend
+                            // starts. Do not start a chunk that the caller already canceled.
+                            run.clear();
+                            return {};
+                        }
                         auto converted = convertRun(backend, run, words);
                         run.clear();
                         if (!converted) {
