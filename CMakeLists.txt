@@ -14,8 +14,10 @@ cmake_minimum_required(VERSION 3.19)
 # category.
 #
 # 0.4.0.0 moves the singer language reader onto SingerLanguages.
+#
+# 0.5.0.0 adds the start-claim handshake to LinguistPipelineExecutive.
 project(synthrt-wolf
-    VERSION 0.4.0.0
+    VERSION 0.5.0.0
     LANGUAGES CXX
     DESCRIPTION "Orchestratable Linguistic Framework"
     HOMEPAGE_URL "https://github.com/diffscope/wolf"
