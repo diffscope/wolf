@@ -132,7 +132,7 @@
 
 本变体不设 `verify` 键，打标由 `pipe-chain` 的 `verify` 步承担，因此后端与语言无关。直接用作 `linguist/g2p` 时全部词按 convert 处理，混排输入由链上的 `fallback` 收敛。
 
-行为约束：每个执行体各持一个引擎实例。词按输入判定后的连续段整段送入引擎，相邻关系是语义的一部分。按词整体判定成败，任一码点没有读音即整词 `PhonemeGenerationFailed`，不为失败码点编造读音。引擎返回的读音数与输入码点数不符时该批以 `InvalidFormat` 失败。候选以发音为首项，单字词在其后附加引擎的其余候选，多字词只有发音本身，`hitSource` 为 `Rule`。
+行为约束：每个执行体各持一个引擎实例。词按输入判定后的连续段整段送入引擎，相邻关系是语义的一部分。按词整体判定成败，任一码点没有读音即整词 `PhonemeGenerationFailed`，不为失败码点编造读音。引擎无法回答整批（例如 NotReady）时以 `FeatureNotSupported` 失败，其余引擎错误与读音数不符以 `InvalidFormat` 失败，不再降级为逐字未转换。候选以发音为首项，单字词在其后附加引擎的其余候选，多字词只有发音本身，`hitSource` 为 `Rule`。
 
 词典根不随二进制部署，安装位置由宿主决定（见 [LinguistDistribution.md](LinguistDistribution.md) 的「5.5 `cpp-pinyin2` 端口」）。
 

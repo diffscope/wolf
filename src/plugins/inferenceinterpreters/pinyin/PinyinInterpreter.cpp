@@ -130,19 +130,15 @@ namespace wolf::pinyin {
                     }
                     const std::vector<std::string> run(characters.begin() + offsets[begin],
                                                        characters.begin() + offsets[end]);
-                    const auto part = m_engine->convert(run);
-                    // The assembly requires exactly one reading per character, because the
-                    // offsets that split the readings into words are computed from the input. A
-                    // different reading count would assign every word after the affected run the
-                    // readings of neighboring words, and the last word would be read past the end
-                    // of the readings. The engine is third-party code, so the count is checked.
-                    if (part.size() != run.size()) {
-                        return srt::Error(srt::Error::InvalidFormat,
-                                          "the pinyin engine returned " +
-                                              std::to_string(part.size()) + " readings for " +
-                                              std::to_string(run.size()) + " characters");
+                    auto part = convertBatch(*m_engine, run);
+                    if (!part) {
+                        if (stopRequested()) {
+                            return result;
+                        }
+                        return part.takeError();
                     }
-                    converted.insert(converted.end(), part.begin(), part.end());
+                    const auto readings = part.take();
+                    converted.insert(converted.end(), readings.begin(), readings.end());
                     begin = end;
                 }
                 result->words.reserve(input.lyrics.size());

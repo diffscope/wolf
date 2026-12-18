@@ -43,13 +43,23 @@ namespace wolf::pinyin {
         /// Multilingual Plane becomes a surrogate pair in its UTF-16 view) are skipped and
         /// answered with an empty result, so that one rare character cannot fail the whole run.
         ///
-        /// \return One entry per input character, in input order.
-        virtual std::vector<CharacterResult>
+        /// \return One entry per input character, in input order. An error if the engine cannot
+        /// answer the batch or returns a different number of rows than the convertible characters.
+        virtual srt::Expected<std::vector<CharacterResult>>
             convert(const std::vector<std::string> &characters) const = 0;
 
     protected:
         Engine();
     };
+
+    /// Converts one adjacent run through \a engine.
+    ///
+    /// The result always has one entry per input character. An engine error is passed through
+    /// unchanged. A result with a different number of rows is a contract violation and is reported
+    /// as InvalidFormat, because the offsets that split the readings into words are computed from
+    /// the input.
+    srt::Expected<std::vector<CharacterResult>>
+        convertBatch(const Engine &engine, const std::vector<std::string> &characters);
 
     /// Builds engines of the cpp-pinyin 2.x line.
     class PinyinEngineRegistry {

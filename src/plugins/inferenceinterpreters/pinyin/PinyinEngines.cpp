@@ -52,7 +52,7 @@ namespace wolf::pinyin {
                 : m_engine(std::move(engine)), m_mandarin(mandarin) {
             }
 
-            std::vector<CharacterResult>
+            srt::Expected<std::vector<CharacterResult>>
                 convert(const std::vector<std::string> &characters) const override {
                 std::vector<CharacterResult> results(characters.size());
 
@@ -82,16 +82,24 @@ namespace wolf::pinyin {
                 auto queried = m_engine.query(convertible, config);
                 if (!queried) {
                     // A batch-level failure (the engine is not ready, the dictionaries changed under
-                    // it) is reported as "nothing converted" so that the chain falls back. The
-                    // alternative, failing the whole word, would turn one bad character into a
-                    // failed conversion of the line.
-                    return results;
+                    // it) is a failure of the route, not an ordinary miss. Report it so that the
+                    // session can remember the route as Unavailable instead of silently returning
+                    // unconverted words.
+                    const auto &error = queried.error();
+                    const auto code = error.code == cpp_pinyin::v2::Code::NotReady
+                                          ? srt::Error::FeatureNotSupported
+                                          : srt::Error::InvalidFormat;
+                    return srt::Error(code, "the pinyin engine could not convert the batch: " +
+                                                error.detail);
                 }
                 const auto &rows = queried.value();
                 if (rows.size() != convertible.size()) {
                     // The library documents one row per element. A different count cannot be mapped
-                    // back onto the input, so the run is left unconverted rather than misaligned.
-                    return results;
+                    // back onto the input, so the batch is rejected instead of being misaligned.
+                    return srt::Error(srt::Error::InvalidFormat,
+                                      "the pinyin engine returned " +
+                                          std::to_string(rows.size()) + " rows for " +
+                                          std::to_string(convertible.size()) + " characters");
                 }
 
                 for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -119,6 +127,21 @@ namespace wolf::pinyin {
     Engine::Engine() = default;
 
     Engine::~Engine() = default;
+
+    srt::Expected<std::vector<CharacterResult>>
+        convertBatch(const Engine &engine, const std::vector<std::string> &characters) {
+        auto converted = engine.convert(characters);
+        if (!converted) {
+            return converted.takeError();
+        }
+        if (converted->size() != characters.size()) {
+            return srt::Error(srt::Error::InvalidFormat,
+                              "the pinyin engine returned " +
+                                  std::to_string(converted->size()) + " readings for " +
+                                  std::to_string(characters.size()) + " characters");
+        }
+        return converted.take();
+    }
 
     bool PinyinEngineRegistry::isKnownRef(std::string_view ref) {
         return ref == MANDARIN || ref == CANTONESE;
