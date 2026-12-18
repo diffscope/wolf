@@ -124,6 +124,39 @@ BOOST_AUTO_TEST_CASE(stop_after_claim_before_start_cancels_that_run) {
     BOOST_CHECK_EQUAL(executive.settled, 2);
 }
 
+// The claim window can outlive the run when the caller has not yet called releaseStart(). A stop
+// that arrives after the run settles must not remain pending for the next run.
+BOOST_AUTO_TEST_CASE(stop_after_a_claimed_run_settles_does_not_cancel_the_next_run) {
+    Executive executive;
+    executive.claimStart();
+    Input input;
+    auto first = executive.start(input);
+    BOOST_REQUIRE(first);
+    BOOST_CHECK(!first.value()->stopped);
+    BOOST_REQUIRE(executive.stop());
+    BOOST_CHECK_EQUAL(executive.stops, 0);
+    executive.releaseStart();
+
+    auto next = executive.start(input);
+    BOOST_REQUIRE(next);
+    BOOST_CHECK(!next.value()->stopped);
+    BOOST_CHECK(executive.state() == srt::ITask::Succeeded);
+    BOOST_CHECK_EQUAL(executive.settled, 2);
+}
+
+BOOST_AUTO_TEST_CASE(release_start_closes_the_claim_window) {
+    Executive executive;
+    executive.claimStart();
+    executive.releaseStart();
+    BOOST_REQUIRE(executive.stop());
+    BOOST_CHECK_EQUAL(executive.stops, 0);
+    Input input;
+    auto result = executive.start(input);
+    BOOST_REQUIRE(result);
+    BOOST_CHECK(!result.value()->stopped);
+    BOOST_CHECK(executive.state() == srt::ITask::Succeeded);
+}
+
 BOOST_AUTO_TEST_CASE(stop_during_a_run_is_consumed_after_that_run) {
     Executive executive;
     executive.block = true;

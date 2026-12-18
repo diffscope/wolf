@@ -21,10 +21,12 @@ namespace wolf {
     ///
     /// The protected quit() and wait() hooks stop and wait for the task that this class owns.
     /// srt::ContribExecutive exposes them through recursive public stop() and waitForFinished()
-    /// calls, which are also the path by which a package unload stops a running conversion.
+    /// calls, which are also the path by which a caller stops a running conversion.
     ///
     /// \par Stopping
-    /// stop() sets the flag, calls onStop() and requests that the task record the stop.
+    /// stop() sets the flag. When a task is running, it also calls onStop() and requests that the
+    /// task record the stop. A claimed batch that has not entered its task yet consumes the flag
+    /// at the entry of runBatch().
     /// runBatch() reads stopRequested() at its own boundaries and returns the finished part, which
     /// the task then reports as Canceled. A stop request pending on entry cancels that batch,
     /// because the flag is consumed only after a run: a request that arrives between the check in
@@ -74,13 +76,15 @@ namespace wolf {
 
     protected:
         srt::Expected<void> quit() override {
-            const auto state = m_task.state();
-            if (state != srt::ITask::Running &&
-                !m_startClaimed.load(std::memory_order_acquire)) {
+            const bool claimed = m_startClaimed.load(std::memory_order_acquire);
+            if (!claimed && m_task.state() != srt::ITask::Running) {
                 return {};
             }
+            // Publish the flag before reading the state. A batch that has not started checks the
+            // flag after its task publishes Running, so either that check sees this write or this
+            // read sees Running and requests the stop below.
             m_stopRequested = true;
-            if (state != srt::ITask::Running) {
+            if (m_task.state() != srt::ITask::Running) {
                 // The batch has been enrolled but has not entered its task yet. The stop flag is
                 // consumed at the entry of runBatch(); there is no running task to stop.
                 return {};
@@ -98,6 +102,7 @@ namespace wolf {
             : Base(std::forward<Args>(args)...),
               m_task([this](const Input &input) { return runBatch(input); },
                      [this] {
+                         m_startClaimed.store(false, std::memory_order_release);
                          onSettled();
                          return m_stopRequested.exchange(false);
                      }) {
