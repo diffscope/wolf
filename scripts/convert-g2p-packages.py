@@ -696,14 +696,17 @@ def convert_suite(repo: Path, suite: str, out_root: Path, pinyin_floor: str,
         language = package_id.rsplit("-", 1)[-1]
         if variant == "pipe-chain":
             chain_open[module_id] = unbounded(configuration)
+            # Every converted G2P serves one named language, including the suites that do not
+            # close at this layer. Declaring the pair lets the loader and the lint check the
+            # linguist binding statically instead of skipping the check.
+            declaration["exports"] = {
+                "languages": [{"language": language, "scheme": SCHEMES[language]}],
+            }
             if language in CLOSED_LANGUAGES:
-                declaration["exports"] = {
-                    "languages": [{"language": language, "scheme": SCHEMES[language]}],
-                    # Derived rather than authored: a chain that ends by returning the word
-                    # unchanged can output any string, and deriving the value removes the
-                    # dependence on the author.
-                    "openSet": chain_open[module_id],
-                }
+                # Derived rather than authored: a chain that ends by returning the word
+                # unchanged can output any string, and deriving the value removes the
+                # dependence on the author.
+                declaration["exports"]["openSet"] = chain_open[module_id]
         if variant == "multig2p-onnx":
             # Required by this variant and reconciled against languageMap at load time: the
             # contract pairs and the bundle language references cannot be derived from each

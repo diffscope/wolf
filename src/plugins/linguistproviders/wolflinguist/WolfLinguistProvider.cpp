@@ -132,9 +132,9 @@ namespace wolf {
         //
         // The two declarations are duals: a G2P module declares the pairs that it produces, an
         // S2P module declares the pairs that it consumes, and both use the same key. A module that
-        // declares no pairs skips the static check rather than failing, because an empty list is
-        // the only accurate declaration for variants with an open or script-defined output set.
-        // The host issues a warning in that case instead.
+        // declares no pairs skips the static check rather than failing, because an empty list can
+        // be the accurate declaration for a generic or script-defined module. The loader warns
+        // because a wrong pair would otherwise load silently.
         //
         // The downcast is a static cast. A debug build with RTTI asserts the dynamic type, and the
         // provider ABI contract requires the concrete type to match the triple that the loader has
@@ -153,6 +153,11 @@ namespace wolf {
             }
             const auto &declared = exports->as<Exports>()->languages;
             if (declared.empty()) {
+                logCategory().srtWarning(
+                    "the %1 target %2 declares no languages; the static match for %3/%4 is "
+                    "skipped",
+                    std::string(what), target.locator().toString(), pair.language,
+                    pair.scheme);
                 return {};
             }
             if (std::find(declared.begin(), declared.end(), pair) == declared.end()) {

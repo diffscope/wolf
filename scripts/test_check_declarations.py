@@ -476,6 +476,22 @@ class Lint(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("0 error(s), 0 warning(s)", result.stdout)
 
+    def test_a_g2p_target_without_languages_is_reported_as_a_warning(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            bounded = {"formatVersion": 1, "steps": [
+                {"step": "fallback",
+                 "params": {"useOriginal": False, "defaultPronunciation": "a"}}]}
+            chain = chain_package(root, "target-no-languages", bounded, exports={})
+            target = json.loads((chain / "desc.json").read_text(encoding="utf-8"))["id"]
+            linguist = cross_package_linguist(root, "linguist-no-languages", target,
+                                              {"phonemes": []})
+            result = lint(chain, linguist)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("declares no exports.languages", result.stdout)
+            self.assertIn("cannot be checked statically", result.stdout)
+            self.assertEqual(result.stdout.count("warning:"), 1, result.stdout + result.stderr)
+
     def test_a_version_component_must_fit_a_signed_int(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
