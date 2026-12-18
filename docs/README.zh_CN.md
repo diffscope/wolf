@@ -47,6 +47,8 @@ feature 清单与默认值以 `scripts/vcpkg-manifest/vcpkg.json` 为准，那�
 
 - `onnx`：经由 `synthrt-main[onnx]` 提供 ONNX Runtime，模型后端的 `multig2p-onnx` 变体在运行期需要它。
 - `lang-packages`：经由 `wolf-lang-packages` 端口安装已发布的语言包，供读取真实包的测试使用。
+- `multi`：经由 `wolf-lang-packages[multi]` 安装共享多语言 G2P 模型后端包，同时带入端口的缺省包。
+- `eng`：经由 `wolf-lang-packages[eng]` 安装英语语言包，同时带入端口的缺省包。
 - `tests`：引入 Boost.Test。
 
 ## 测试
@@ -62,7 +64,7 @@ cmake -B build -DWOLF_TEST_FIXTURES_SOURCE=build/test-fixtures ...
 
 `--check` 把一个已有目录与脚本对比。`scripts/make-voicebank-fixture.py` 生成宿主流程测试从 `WOLF_VOICEBANK_FIXTURE_SOURCE` 读取的声库夹具。端口钉住的发布版列在 [LinguistDistribution.md](LinguistDistribution.md) §4.1。
 
-CI（`.github/workflows/ci.yml`）在 Linux 上以 `onnx`、`tests` 与 `lang-packages` 构建，在 Windows 上以 `onnx` 与 `tests` 构建。它生成夹具包，运行声明检查及其自测，运行 CTest，然后安装 wolf 并针对安装包构建与运行 `.github/consumer`，检查 `synthrt::wolf`、安装包中没有私有的 `src/util` 头文件，以及插件类别目录存在。
+CI（`.github/workflows/ci.yml`）在 Linux 上以 `onnx`、`tests`、`lang-packages`、`multi` 与 `eng` 构建，在 Windows 上以 `onnx` 与 `tests` 构建。它生成夹具包，运行声明检查及其自测，运行 CTest，然后安装 wolf 并针对安装包构建与运行 `.github/consumer`，检查 `synthrt::wolf`、安装包中没有私有的 `src/util` 头文件，以及插件类别目录存在。
 
 ## 安装布局
 

@@ -4,7 +4,7 @@ wolf 在 synthrt spec 2.4 之上建立开放的**语言域**：注册 `linguist`
 
 ## 外部基线
 
-- **依赖来源**：全部依赖经 vcpkg 按 `scripts/vcpkg-manifest/vcpkg.json` 安装，可选特性为 `onnx`、`lang-packages` 与 `tests`。本仓 overlay 提供 `synthrt-main`、`wolf-lang-packages` 与 `cpp-pinyin2` 三个端口，排在共享 overlay 之前，拓扑见 [LinguistDistribution.md](LinguistDistribution.md) 的「三个端口」。
+- **依赖来源**：全部依赖经 vcpkg 按 `scripts/vcpkg-manifest/vcpkg.json` 安装，可选特性为 `onnx`、`lang-packages`、`multi`、`eng` 与 `tests`。本仓 overlay 提供 `synthrt-main`、`wolf-lang-packages` 与 `cpp-pinyin2` 三个端口，排在共享 overlay 之前，拓扑见 [LinguistDistribution.md](LinguistDistribution.md) 的「三个端口」。
 - **synthrt**：由 `synthrt-main` 端口按提交固定 synthrt 主线，`HEAD_REF main`，取值与取舍见 [LinguistDistribution.md](LinguistDistribution.md) 的「`synthrt-main` 端口」。
 - **dsinfer**：随该端口一起构建，基础安装即提供本体，`onnx` 特性另提供 ONNX Runtime 与驱动，ORT 版本只由端口决定（A80）。
 - **spec 2.4**：文本以 synthrt 主线的 [`docs/ds-spec-2.4.md`](https://github.com/diffscope/synthrt/blob/main/docs/ds-spec-2.4.md) 为准，本仓不保存副本。转换管线读取的 synthrt 提交由 `scripts/convert-g2p-packages.py` 的 `SOURCE_REF` 固定。
@@ -40,7 +40,7 @@ wolf 在 synthrt spec 2.4 之上建立开放的**语言域**：注册 `linguist`
 
 - 用例经 CTest 运行，注册条件与跳过码的唯一依据是 `src/tests/auto/CMakeLists.txt` 与 `src/tests/auto/plugins/CMakeLists.txt`。数据缺失时用例以 77 退出，ctest 记为跳过而整次运行仍返回 0，判读方法见 [LinguistDistribution.md](LinguistDistribution.md) 的「测试装配与跳过」。
 - 声明与发布校验：`scripts/check-declarations.py`、`scripts/check-release-assets.py` 与 `scripts/make-lang-release.py --verify`，数据变量与夹具生成见 [LinguistDistribution.md](LinguistDistribution.md) 的「清单 feature 与 CMake 接线」。
-- CI 在两个平台构建，Linux 侧额外启用 `--x-feature=lang-packages`，因而检验端口钉住的发布版，需要 `multi` 或声库夹具的用例两端都跳过，见 [LinguistDistribution.md](LinguistDistribution.md) 的「CI」。
+- CI 在两个平台构建，Linux 侧额外启用 `--x-feature=lang-packages`、`--x-feature=multi` 与 `--x-feature=eng`，因而检验端口钉住的发布版与钉住声库快照的全部依赖，需要声库夹具的用例仍然跳过，见 [LinguistDistribution.md](LinguistDistribution.md) 的「CI」。
 
 ## 指针
 

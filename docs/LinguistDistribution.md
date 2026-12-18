@@ -259,13 +259,15 @@ wolf 与 synthrt 共用 `stdware/vcpkg-overlay`。该 overlay 不是子模块，
 
 ### 6.1 清单 feature 与 CMake 接线
 
-清单定义三个 feature：
+清单定义五个 feature：
 
 - `onnx`：引入 `synthrt-main[onnx]`，构建需要 dsinfer 与 ONNX Runtime 驱动的模型后端变体。
 - `lang-packages`：引入 `wolf-lang-packages` 且不指定 feature，因此安装端口的缺省 feature，即 `cmn`、`jpn`、`yue`、`zxx` 与依赖附带的 `pinyin`。
+- `multi`：引入 `wolf-lang-packages[multi]`，安装共享多语言 G2P 模型后端。依赖不关闭缺省 feature，因此同时带入端口的缺省包。
+- `eng`：引入 `wolf-lang-packages[eng]`，安装英语语言包。依赖同样带入端口的缺省包。
 - `tests`：引入 `boost-test`。
 
-不启用 `lang-packages` 的常规构建**不下载任何包数据**。根 `CMakeLists.txt` 定义缓存变量 `WOLF_LANG_PACKAGES_SOURCE`（缺省为空）：该变量为空时执行 `find_package(wolf-lang-packages CONFIG QUIET)`，找到时以其 `WOLF_LANG_PACKAGES_DIR` 为值。两者皆无时**配置不失败**，只输出提示，依赖数据的测试将跳过。把它指向一份本机解包副本时，不查找 config 包，也不经过端口，离线环境无需网络。
+不启用 `lang-packages`、`multi` 与 `eng` 的常规构建**不下载任何包数据**。根 `CMakeLists.txt` 定义缓存变量 `WOLF_LANG_PACKAGES_SOURCE`（缺省为空）：该变量为空时执行 `find_package(wolf-lang-packages CONFIG QUIET)`，找到时以其 `WOLF_LANG_PACKAGES_DIR` 为值。两者皆无时**配置不失败**，只输出提示，依赖数据的测试将跳过。把它指向一份本机解包副本时，不查找 config 包，也不经过端口，离线环境无需网络。
 
 另有两个同形的缓存变量：`WOLF_TEST_FIXTURES_SOURCE` 指向 `scripts/make-test-fixtures.py` 的生成目录，`WOLF_VOICEBANK_FIXTURE_SOURCE` 指向 `scripts/make-voicebank-fixture.py` 生成的歌手包形状夹具。两类生成物都不入库，构建也不生成它们。
 
@@ -277,9 +279,9 @@ wolf 与 synthrt 共用 `stdware/vcpkg-overlay`。该 overlay 不是子模块，
 
 ### 6.3 CI
 
-`.github/workflows/ci.yml` 在两个平台构建。Linux（ubuntu-24.04，`x64-linux`）启用 `onnx`、`tests` 与 `lang-packages`，Windows（windows-2022，`x64-windows`）启用 `onnx` 与 `tests`。
+`.github/workflows/ci.yml` 在两个平台构建。Linux（ubuntu-24.04，`x64-linux`）启用 `onnx`、`tests`、`lang-packages`、`multi` 与 `eng`，Windows（windows-2022，`x64-windows`）启用 `onnx` 与 `tests`。
 
-Linux 侧启用 `lang-packages`，因此它实际检验端口钉住的发布版，覆盖 `test_LinguistSession_ConvertedPackages`。需要模型后端 `multi` 的用例与需要歌手包夹具的用例仍然跳过，因为端口的缺省 feature 不含 `multi`，该 workflow 也不生成歌手包夹具。
+Linux 侧启用 `lang-packages`、`multi` 与 `eng`，因此它实际检验端口钉住的发布版，覆盖 `test_LinguistSession_ConvertedPackages`，并安装钉住声库快照所需的全部语言包。需要歌手包夹具的用例仍然跳过，因为该 workflow 不生成歌手包夹具。
 
 步骤依次为：按 `scripts/vcpkg-sources.json` 检出 vcpkg 与 overlay 并安装依赖（`stdware/dev-scripts` 的 `vcpkg-workspace` action）、生成夹具包、配置并传入 `WOLF_TEST_FIXTURES_SOURCE`、构建、运行 lint 单元测试（`python3 -m unittest discover -s scripts`）、对随仓发布的 `wolf-lang-zxx` 与钉住的声库快照运行 `check-declarations.py`、运行 `check-release-assets.py`、运行 CTest、安装 wolf 并针对安装包构建与运行 `.github/consumer`。
 

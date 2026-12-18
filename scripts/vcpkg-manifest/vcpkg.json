@@ -29,6 +29,28 @@
                 "wolf-lang-packages"
             ]
         },
+        "multi": {
+            "description": "Install the shared multilingual G2P model backend through the wolf-lang-packages port, along with the port's default packages.",
+            "dependencies": [
+                {
+                    "name": "wolf-lang-packages",
+                    "features": [
+                        "multi"
+                    ]
+                }
+            ]
+        },
+        "eng": {
+            "description": "Install the English language package through the wolf-lang-packages port, along with the port's default packages.",
+            "dependencies": [
+                {
+                    "name": "wolf-lang-packages",
+                    "features": [
+                        "eng"
+                    ]
+                }
+            ]
+        },
         "tests": {
             "description": "Enable test cases support",
             "dependencies": [

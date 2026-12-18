@@ -47,6 +47,8 @@ The features and their defaults are defined in `scripts/vcpkg-manifest/vcpkg.jso
 
 - `onnx`: adds ONNX Runtime through `synthrt-main[onnx]`, which the model-backed `multig2p-onnx` variant needs at run time.
 - `lang-packages`: installs the published language packages through the `wolf-lang-packages` port, for the tests that read real packages.
+- `multi`: installs the shared multilingual G2P backend package through `wolf-lang-packages[multi]`, together with the port's default packages.
+- `eng`: installs the English language package through `wolf-lang-packages[eng]`, together with the port's default packages.
 - `tests`: adds Boost.Test.
 
 ## Tests
@@ -62,7 +64,7 @@ cmake -B build -DWOLF_TEST_FIXTURES_SOURCE=build/test-fixtures ...
 
 `--check` compares an existing directory against the generator. `scripts/make-voicebank-fixture.py` generates the voicebank fixture that the host flow test reads from `WOLF_VOICEBANK_FIXTURE_SOURCE`. The release that the port pins is listed in [docs/LinguistDistribution.md](docs/LinguistDistribution.md) §4.1.
 
-CI (`.github/workflows/ci.yml`) builds on Linux with `onnx`, `tests` and `lang-packages` and on Windows with `onnx` and `tests`. It generates the fixtures, runs the declaration lint and its self tests, runs CTest, then installs wolf and builds and runs `.github/consumer` against the installed package, which checks `synthrt::wolf`, the absence of the private `src/util` headers and the plugin category directories.
+CI (`.github/workflows/ci.yml`) builds on Linux with `onnx`, `tests`, `lang-packages`, `multi` and `eng` and on Windows with `onnx` and `tests`. It generates the fixtures, runs the declaration lint and its self tests, runs CTest, then installs wolf and builds and runs `.github/consumer` against the installed package, which checks `synthrt::wolf`, the absence of the private `src/util` headers and the plugin category directories.
 
 ## Install Layout
 
