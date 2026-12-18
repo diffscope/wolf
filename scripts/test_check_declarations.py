@@ -191,6 +191,29 @@ def linguist_package(root: Path, name: str, exports) -> Path:
     return package
 
 
+def cross_package_linguist(root: Path, name: str, target: str, exports) -> Path:
+    """Writes a minimal linguist package whose G2P import points at another package.
+
+    \a target is the package id of the G2P package, whose contribution is named g2p. The language
+    pair is the one that chain_package declares, so that only the openSet rule under test can
+    produce a finding.
+    """
+    package = root / name
+    (package / "linguists" / "x").mkdir(parents=True)
+    (package / "desc.json").write_text(json.dumps({
+        "$version": "1.0", "id": f"wolf/test-{name}", "version": "1.0.0.0",
+        "runtimeLevel": 1,
+        "contributions": {
+            "linguist": [{"id": "eng-arpabet", "path": "./linguists/x/linguist.json"}],
+        }}))
+    (package / "linguists" / "x" / "linguist.json").write_text(json.dumps({
+        "interface": "org.openvpi.wolf.linguist.WolfLinguist", "level": 1, "variant": "wolf",
+        "language": "eng", "scheme": "arpabet", "exports": exports,
+        "configuration": {},
+        "imports": [{"role": "linguist/g2p", "ref": f"{target}:inference/g2p"}]}))
+    return package
+
+
 def stricter_package(root: Path, name: str) -> Path:
     """Returns the package for one STRICTER_THAN_THE_LOADER entry.
 
@@ -404,6 +427,55 @@ class Lint(unittest.TestCase):
                         self.assertIn("contract identity", result.stdout)
                         self.assertIn("incompatible contract", result.stdout)
 
+    def test_an_unbounded_cross_package_g2p_requires_open_set(self):
+        """A linguist's openSet follows the chain of the G2P it imports even when that chain lives
+        in another package among the packages given on the command line.
+        """
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            configurations = {
+                "default-original": {"formatVersion": 1, "steps": [
+                    {"step": "fallback", "params": {}}]},
+                "explicit-original": {"formatVersion": 1, "steps": [
+                    {"step": "fallback", "params": {"useOriginal": True}}]},
+                "open-set": {"formatVersion": 1, "steps": [
+                    {"step": "fallback", "params": {"useOriginal": True}}]},
+                "bounded": {"formatVersion": 1, "steps": [
+                    {"step": "fallback",
+                     "params": {"useOriginal": False, "defaultPronunciation": "a"}}]},
+            }
+            cases = {
+                "default-original": {"phonemes": []},
+                "explicit-original": {"phonemes": []},
+                "open-set": {"phonemes": [], "openSet": True},
+                "bounded": {"phonemes": []},
+            }
+            for name, configuration in configurations.items():
+                with self.subTest(case=name):
+                    chain = chain_package(root, f"chain-{name}", configuration)
+                    target = json.loads((chain / "desc.json").read_text(encoding="utf-8"))["id"]
+                    linguist = cross_package_linguist(root, f"linguist-{name}", target,
+                                                      cases[name])
+                    result = lint(chain, linguist)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if name in ("default-original", "explicit-original"):
+                        self.assertIn("cannot be complete; declare openSet", result.stdout)
+                        self.assertEqual(result.stdout.count("warning:"), 1,
+                                         result.stdout + result.stderr)
+                    else:
+                        self.assertIn("0 error(s), 0 warning(s)", result.stdout)
+            # The target package exists on disk but is not among the packages given on the command
+            # line, so the chain is not resolved and no warning is guessed.
+            with self.subTest(case="target-not-given"):
+                target = json.loads(
+                    (root / "chain-explicit-original" / "desc.json").read_text(
+                        encoding="utf-8"))["id"]
+                linguist = cross_package_linguist(root, "linguist-target-missing", target,
+                                                  {"phonemes": []})
+                result = lint(linguist)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("0 error(s), 0 warning(s)", result.stdout)
+
     def test_a_version_component_must_fit_a_signed_int(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
@@ -516,18 +588,22 @@ class Lint(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             cases = {
-                "missing": {"formatVersion": 1, "steps": [
-                    {"step": "verify", "params": {}}]},
-                "missing-params": {"formatVersion": 1, "steps": [
-                    {"step": "verify"}]},
-                "not-an-array": {"formatVersion": 1, "steps": [
-                    {"step": "verify", "params": {"entries": {}}}]},
+                "missing": ({"formatVersion": 1, "steps": [
+                    {"step": "verify", "params": {}}]}, "entries"),
+                "missing-params": ({"formatVersion": 1, "steps": [
+                    {"step": "verify"}]}, "entries"),
+                "not-an-array": ({"formatVersion": 1, "steps": [
+                    {"step": "verify", "params": {"entries": {}}}]}, "entries"),
+                "disabled-missing": ({"formatVersion": 1, "steps": [
+                    {"step": "verify", "enabled": False, "params": {}}]}, "entries"),
+                "unknown-param": ({"formatVersion": 1, "steps": [
+                    {"step": "verify", "params": {"entries": [], "bogus": 1}}]}, "bogus"),
             }
-            for name, configuration in cases.items():
+            for name, (configuration, needle) in cases.items():
                 with self.subTest(case=name):
                     result = lint(chain_package(root, name, configuration))
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn("entries", result.stdout)
+                    self.assertIn(needle, result.stdout)
 
     def test_a_pipe_chain_model_batch_size_must_fit_an_int(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -559,13 +635,28 @@ class Lint(unittest.TestCase):
                 "empty-entries": {"formatVersion": 1, "steps": [
                     {"step": "verify", "params": {"entries": []}}]},
                 "disabled-verify": {"formatVersion": 1, "steps": [
-                    {"step": "verify", "enabled": False, "params": {}},
+                    {"step": "verify", "enabled": False, "params": {"entries": []}},
                     {"step": "fallback", "params": {"useOriginal": True}}]},
             }.items():
                 with self.subTest(case=name):
                     result = lint(chain_package(root, name, configuration))
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn("0 error(s)", result.stdout)
+
+    def test_a_pipe_chain_dict_step_requires_known_params(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for name, (params, needle) in {
+                "missing-file": ({}, "file"),
+                "empty-file": ({"file": ""}, "file"),
+                "unknown-param": ({"file": "dict.tsv", "bogus": 1}, "bogus"),
+            }.items():
+                with self.subTest(case=name):
+                    result = lint(chain_package(root, name, {
+                        "formatVersion": 1,
+                        "steps": [{"step": "dict", "params": params}]}))
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(needle, result.stdout)
 
     def test_the_chain_configuration_fixtures_have_the_expected_lint_results(self):
         with self.subTest(package="chain-verify-missing-entries"):

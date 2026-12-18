@@ -18,13 +18,14 @@ Usage:
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
 import sys
 from pathlib import Path
 
-from declarations import ROLE_G2P, ROLE_ONSET, ROLE_S2P
+from declarations import G2P_INTERFACE, ROLE_G2P, ROLE_ONSET, ROLE_S2P
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
@@ -126,6 +127,38 @@ def write_onset_rules(path, consonants, vowels):
     }, ensure_ascii=False, indent=4) + "\n", encoding="utf-8")
 
 
+def load_lint_module():
+    """Loads check-declarations.py so that this generator follows the lint's rule for a chain that
+    can output the original word instead of keeping a copy of the rule."""
+    path = Path(__file__).resolve().parent / "check-declarations.py"
+    spec = importlib.util.spec_from_file_location("check_declarations", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_g2p_declaration(package: Path, dependency: str, description: dict) -> dict:
+    """Returns the G2P declaration that a converted language package exposes as its g2p
+    contribution."""
+    if description.get("id") != dependency:
+        raise SystemExit(f"{package}: holds package {description.get('id')!r}, expected "
+                         f"{dependency!r}")
+    for entry in description.get("contributions", {}).get("inference", []):
+        if not isinstance(entry, dict) or entry.get("id") != "g2p":
+            continue
+        path = (package / entry.get("path", "")).resolve()
+        if not path.is_file():
+            raise SystemExit(f"{package}: the g2p contribution points to missing {path}")
+        declaration = json.loads(path.read_text(encoding="utf-8"))
+        if declaration.get("interface") != G2P_INTERFACE:
+            raise SystemExit(f"{package}: the g2p contribution has interface "
+                             f"{declaration.get('interface')!r}, expected {G2P_INTERFACE}")
+        return declaration
+    raise SystemExit(f"{package}: no inference contribution named 'g2p'; cannot determine whether "
+                     f"{dependency} can return the original word, so the linguist openSet cannot "
+                     f"be derived")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -147,6 +180,7 @@ def main():
                         help="directory to write the voicebank package to; defaults to "
                              "build/voicebank-fixture in the repository")
     args = parser.parse_args()
+    lint = load_lint_module()
 
     root = args.output / "wolf-voicebank-zh"
     if root.exists():
@@ -166,7 +200,10 @@ def main():
         # Require the version that the package declares as its compatibility floor instead of a
         # version written here: the packaging revision changes, and a hardcoded version stops
         # resolving when it does.
-        required = json.loads((package / "desc.json").read_text(encoding="utf-8"))["compatVersion"]
+        description = json.loads((package / "desc.json").read_text(encoding="utf-8"))
+        required = description["compatVersion"]
+        g2p_unbounded = lint.unbounded_chain(
+            read_g2p_declaration(package, spec["dependency"], description))
         # This fixture follows the floor by construction, so it can never show what happens to a
         # voicebank that named an older one. scripts/fixtures/voicebank-pinned is that other side
         # and is never regenerated, so a floor that moved past the published snapshot is reported
@@ -215,6 +252,9 @@ def main():
         linguist_dir.mkdir(parents=True)
         phonemes = sorted(consonants | vowels)
         phoneme_sets[language] = phonemes
+        linguist_exports = {"phonemes": phonemes}
+        if g2p_unbounded:
+            linguist_exports["openSet"] = True
         (linguist_dir / "linguist.json").write_text(json.dumps({
             "interface": "org.openvpi.wolf.linguist.WolfLinguist",
             "level": 1,
@@ -222,7 +262,7 @@ def main():
             "name": language,
             "language": language,
             "scheme": spec["scheme"],
-            "exports": {"phonemes": phonemes},
+            "exports": linguist_exports,
             "configuration": {},
             "imports": [
                 # The G2P belongs to the language package. The S2P and onset modules belong to

@@ -311,15 +311,25 @@ def check_chain_configuration(declaration: dict, where: str, errors: list) -> No
             continue
         kind = step.get("step")
         if kind == "verify":
-            # The loader does not read the params of a disabled verify step.
-            if step.get("enabled") is False:
-                continue
+            # The loader validates a step's params even when the step is disabled; only creating
+            # the resource (the verifier or the dictionary) is skipped.
+            for key in params:
+                if key != "entries":
+                    errors.append(f"{where}: step {index}: unknown verify step parameter: {key}")
             if "entries" not in params:
                 errors.append(
                     f"{where}: step {index}: the verify step needs an entries array; entries is "
                     f"missing")
             elif not isinstance(params["entries"], list):
                 errors.append(f"{where}: step {index}: verify entries must be an array")
+        elif kind == "dict":
+            for key in params:
+                if key != "file":
+                    errors.append(f"{where}: step {index}: unknown dict step parameter: {key}")
+            if "file" not in params:
+                errors.append(f"{where}: step {index}: the dict step needs a file")
+            elif not isinstance(params["file"], str) or not params["file"]:
+                errors.append(f"{where}: step {index}: dict step file must be a non-empty string")
         elif kind == "model" and "batchSize" in params:
             batch_size = params["batchSize"]
             if (isinstance(batch_size, bool) or not isinstance(batch_size, int)
@@ -388,21 +398,26 @@ def read_table(path: Path, unit) -> str:
     return IDENTITY if usable else NO_USABLE_ROW
 
 
-def local_import(declaration: dict, role: str, inferences: dict):
-    """Returns the declaration that a role refers to if the ref points into this package, or None
-    otherwise.
+def imported_inference(declaration: dict, role: str, inferences: dict,
+                       packages: PackageSet = None, directory: Path = None):
+    """Returns the inference declaration that a role refers to, or None otherwise.
 
-    A ref into another package is not readable here and is not resolved, because resolving it
-    would require guessing.
+    A local ref (`:inference/id`) resolves against this package's declarations. A ref into another
+    package resolves only if that package is among the packages given on the command line; any
+    other ref is not resolved, because resolving it would require guessing.
     """
-    for item in declaration.get("imports", []):
+    for item in imports_of(declaration):
         if item.get("role") != role:
             continue
         ref = item.get("ref", "")
         prefix = f":{INFERENCE_CATEGORY}/"
-        if not isinstance(ref, str) or not ref.startswith(prefix):
-            return None
-        return inferences.get(ref[len(prefix):])
+        if isinstance(ref, str) and ref.startswith(prefix):
+            return inferences.get(ref[len(prefix):])
+        parts = split_ref(ref)
+        if packages is not None and directory is not None and parts is not None:
+            if parts[1] == INFERENCE_CATEGORY:
+                return packages.resolve(ref, directory)
+        return None
     return None
 
 
@@ -699,11 +714,14 @@ def check_desc(desc: dict, where: str, errors: list) -> None:
                           f"(at most {INT_MAX})")
 
 
-def lint_package(directory: Path, warnings: list) -> None:
-    """Runs the lint checks that require only the declarations of one package.
+def lint_package(directory: Path, warnings: list, packages: PackageSet = None) -> None:
+    """Runs the lint checks that need the declarations of one package and, for an import whose
+    target package is among the given packages, the target's G2P declaration.
 
     All of these checks report conventions rather than load conditions. None of them causes a load
-    failure, and each finding is reported as a warning.
+    failure, and each finding is reported as a warning. A check whose import target lives in another
+    package resolves that target only when the target package is among the given packages, like
+    every other check that needs an import target.
     """
     desc = load_json(directory / "desc.json")
     contributions = desc.get("contributions", {})
@@ -741,7 +759,7 @@ def lint_package(directory: Path, warnings: list) -> None:
         # complete phoneme set to declare that fact. The check inspects the chain that the
         # linguist imports instead of relying on the author.
         exports = declaration.get("exports", {})
-        chain = local_import(declaration, ROLE_G2P, inferences)
+        chain = imported_inference(declaration, ROLE_G2P, inferences, packages, directory)
         if chain is not None and unbounded_chain(chain) and not exports.get("openSet"):
             warnings.append(
                 f"{where}: its G2P ends by returning the original word, so the phonemes list "
@@ -1027,7 +1045,7 @@ def main() -> int:
     for package in readable:
         try:
             checked += check_package(package, schemas, grammar, index, errors, warnings)
-            lint_package(package, warnings)
+            lint_package(package, warnings, index)
         except (OSError, ValueError) as error:
             errors.append(f"{package.name}: {error}")
         except (KeyError, TypeError, AttributeError) as error:
