@@ -115,6 +115,7 @@ def s2p_package(root: Path, name: str, variant: str, table=None) -> Path:
         }}))
     (package / "inferences" / "s2p" / "inference.json").write_text(json.dumps({
         "interface": "org.openvpi.wolf.inference.S2P", "level": 1, "variant": variant,
+        "exports": {"languages": [{"language": "eng", "scheme": "arpabet"}]},
         "configuration": {"file": "table.tsv"}}))
     if table is not None:
         # Written as bytes, because the reading of the loader strips a byte order mark and a
@@ -488,8 +489,8 @@ class Lint(unittest.TestCase):
                                               {"phonemes": []})
             result = lint(chain, linguist)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("declares no exports.languages", result.stdout)
-            self.assertIn("cannot be checked statically", result.stdout)
+            self.assertIn("declaration declares no exports.languages", result.stdout)
+            self.assertIn("no consumer can check its language pair statically", result.stdout)
             self.assertEqual(result.stdout.count("warning:"), 1, result.stdout + result.stderr)
 
     def test_a_version_component_must_fit_a_signed_int(self):

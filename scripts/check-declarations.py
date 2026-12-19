@@ -482,15 +482,15 @@ def check_identity(declaration: dict, grammar: IdentityGrammar, where: str, erro
 
 
 def check_linguist_targets(declaration: dict, directory: Path, packages: PackageSet, where: str,
-                           errors: list, warnings: list) -> None:
+                           errors: list) -> None:
     """Applies the checks of the loader's import validator to each member of a linguist composition.
 
     The target of each role must implement the contract that the role names at the Level 1 of
     the published contract, and a G2P or S2P member that declares exports.languages must include
     the language pair of the linguist (domain contract §5.3). A member without exports.languages
-    is exempt from the static match, but the omission is reported as a warning because the pair
-    then cannot be checked statically. Mirrors validateLinguistRole() and
-    validateLanguageMatch() in the wolf provider, including its loader warning.
+    is exempt from the static match. The omission itself is reported once for the target
+    declaration by lint_package(), because no consumer can check the pair statically then.
+    Mirrors validateLinguistRole() and validateLanguageMatch() in the wolf provider.
     """
     pair = {"language": declaration.get("language"), "scheme": declaration.get("scheme")}
     for item in imports_of(declaration):
@@ -519,9 +519,6 @@ def check_linguist_targets(declaration: dict, directory: Path, packages: Package
         exports = target.get("exports", {})
         declared = exports.get("languages") if isinstance(exports, dict) else None
         if not isinstance(declared, list) or not declared:
-            warnings.append(
-                f"{where}: the {role} target {item.get('ref')} declares no exports.languages; "
-                f"the {pair['language']}/{pair['scheme']} pair cannot be checked statically")
             continue
         if pair not in declared:
             errors.append(f"{where}: the {role} target {item.get('ref')} does not declare "
@@ -980,6 +977,12 @@ def check_package(directory: Path, schemas: Schemas, grammar: IdentityGrammar,
             key = (declaration.get("interface"), declaration.get("level"))
             prefix = CONTRACTS.get(key)
             where = f"{desc['id']}:{entry['id']}"
+            if key in ((ROLE_INTERFACES[ROLE_G2P], 1), (ROLE_INTERFACES[ROLE_S2P], 1)):
+                exports = declaration.get("exports", {})
+                if not isinstance(exports, dict) or not exports.get("languages"):
+                    warnings.append(
+                        f"{where}: the {key[0]} declaration declares no exports.languages; no "
+                        f"consumer can check its language pair statically")
             if category == INFERENCE_CATEGORY:
                 check_chain_configuration(declaration, where, errors)
             if key == (ACOUSTIC_INTERFACE, 1):
@@ -995,7 +998,7 @@ def check_package(directory: Path, schemas: Schemas, grammar: IdentityGrammar,
                 continue
             if prefix == "linguist-1":
                 check_identity(declaration, grammar, where, errors)
-            check_linguist_targets(declaration, directory, packages, where, errors, warnings)
+            check_linguist_targets(declaration, directory, packages, where, errors)
             field = STRING_SET_FIELDS.get(prefix)
             exports = declaration.get("exports")
             if field is not None and isinstance(exports, dict) and field in exports:
