@@ -32,6 +32,45 @@ def sha512(path: Path) -> str:
     return digest.hexdigest()
 
 
+def same_or_inside(path: Path, directory: Path) -> bool:
+    """Returns whether path is directory or lies below it after resolving both."""
+    try:
+        path.resolve().relative_to(directory.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def path_overlap(args, sources: list) -> str:
+    """Returns why --out or --verify overlaps a directory that the script deletes.
+
+    --out is emptied before packaging and --verify is emptied before unpacking. An overlap with
+    the sources can delete a source tree. An overlap between --out and --verify can also turn the
+    comparison into a directory compared with itself.
+    """
+    for source in sources:
+        if same_or_inside(source, args.out):
+            return f"--out {args.out} contains the source {source}"
+        if same_or_inside(args.out, source):
+            return f"--out {args.out} lies inside the source {source}"
+    if args.verify is None:
+        return ""
+    verify = args.verify.resolve()
+    out = args.out.resolve()
+    if verify == out:
+        return f"--verify {args.verify} equals --out {args.out}"
+    if same_or_inside(out, args.verify):
+        return f"--verify {args.verify} contains --out {args.out}"
+    # A directory strictly below --out is scratch space owned by --out. The script empties --out
+    # first and unpacks the archives into that directory afterwards, so it overlaps no source.
+    candidates = [(args.converted, "--converted")]
+    candidates += [(source, "source") for source in sources]
+    for candidate, label in candidates:
+        if same_or_inside(args.verify, candidate) or same_or_inside(candidate, args.verify):
+            return f"--verify {args.verify} overlaps {label} {candidate}"
+    return ""
+
+
 def archive(source: Path, destination: Path) -> None:
     # Zip members carry a timestamp, and zipfile derives it from the mtime of the source file
     # through time.localtime(), so the same tree packed on a UTC host and on a UTC+08 host produced
@@ -162,7 +201,7 @@ def port_features(packages: list, sources: dict, previous: dict) -> dict:
     return dict(sorted(features.items()))
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--converted", required=True, type=Path,
                         help="directory of the packages written by convert-g2p-packages.py")
@@ -179,11 +218,19 @@ def main() -> int:
                              "source; packaging fails if any archive does not round-trip")
     parser.add_argument("--skip-checks", action="store_true",
                         help="package without validating the declarations first")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     sources = [p for p in sorted(args.converted.iterdir())
                if p.is_dir() and (p / "desc.json").is_file()]
     sources += [p for p in args.extra if (p / "desc.json").is_file()]
+
+    # Reject the arguments before modifying anything. The checks cover both directories that the
+    # script empties, because --out can contain the sources and --verify can equal, contain or lie
+    # below a source or --out.
+    problem = path_overlap(args, sources)
+    if problem:
+        print(f"packaging aborted: {problem}", file=sys.stderr)
+        return 1
 
     # The declarations are checked here instead of relying on the operator: an archive is the last
     # point at which a malformed declaration is cheap to fix, and the first point at which it
@@ -195,18 +242,6 @@ def main() -> int:
             print("packaging aborted: check-declarations.py reported errors in the declarations "
                   "above", file=sys.stderr)
             return 1
-
-    # Reject the arguments before modifying anything. The line below empties --out, and an --out
-    # that contains the sources would empty them as well: this script once deleted the whole
-    # conversion output because --out and --converted named the same directory. The conversion
-    # output can be regenerated, but this check prevents the loss.
-    for source in sources:
-        try:
-            source.resolve().relative_to(args.out.resolve())
-        except ValueError:
-            continue
-        print(f"packaging aborted: --out {args.out} contains the source {source}", file=sys.stderr)
-        return 1
 
     if args.out.exists():
         shutil.rmtree(args.out)
