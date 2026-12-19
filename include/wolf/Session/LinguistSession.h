@@ -58,8 +58,7 @@ namespace wolf {
         /// singer.
         enum class CoverageKind {
             /// No phoneme table was supplied for this singer, or the language declares no
-            /// inventory, or every supplied stage table is empty. This value differs from zero
-            /// coverage.
+            /// inventory. This value differs from zero coverage.
             Unknown,
             /// The language declares its inventory as complete, and the ratio is exact.
             Exact,
@@ -316,9 +315,12 @@ namespace wolf {
         /// language without a tagged entry, while a tagged key covers only its own language.
         /// This is the lookup order that the model input applies: "L/p" first, then p.
         ///
-        /// Empty tables are ignored. If no table contains a key, coverage stays Unknown, like no
-        /// table at all. The stage order does not matter. Calling this method replaces a table
-        /// previously supplied by setSingerPhonemes, and the reverse is also true.
+        /// Empty tables are ignored while at least one nonempty table remains. A call whose
+        /// tables are all empty records a known zero inventory: no declared phoneme is covered,
+        /// so a complete inventory reports Unavailable and an open set reports Lower zero. The
+        /// stage order does not matter. Calling this method replaces a table previously supplied
+        /// by setSingerPhonemes, and the reverse is also true. Omit the call to leave coverage
+        /// Unknown.
         ///
         /// \a singer is looked up in the current catalog, with the same rules as
         /// setSingerPhonemes. The tables remain in effect until the singer leaves the catalog.

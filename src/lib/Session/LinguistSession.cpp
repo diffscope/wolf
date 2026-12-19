@@ -316,13 +316,15 @@ namespace wolf {
             }
             const auto tables = singerPhonemeTables.find(key);
             const auto flat = singerPhonemes.find(key);
-            const bool useTables =
-                tables != singerPhonemeTables.end() &&
-                std::any_of(tables->second.begin(), tables->second.end(),
-                            [](const std::set<std::string> &stage) { return !stage.empty(); });
+            const bool useTables = tables != singerPhonemeTables.end();
             if (!useTables && flat == singerPhonemes.end()) {
                 return; // no table supplied
             }
+            const bool anyStage =
+                useTables && std::any_of(tables->second.begin(), tables->second.end(),
+                                         [](const std::set<std::string> &stage) {
+                                             return !stage.empty();
+                                         });
             for (const auto &phoneme : language.phonemes) {
                 bool covered = false;
                 if (useTables) {
@@ -330,12 +332,12 @@ namespace wolf {
                     // A stage that has neither cannot consume the phoneme, so every nonempty
                     // stage must accept it. Empty stages carry no table and are ignored.
                     const auto tagged = language.handle + "/" + phoneme;
-                    covered = std::all_of(
-                        tables->second.begin(), tables->second.end(),
-                        [&](const std::set<std::string> &stage) {
-                            return stage.empty() || stage.count(tagged) != 0 ||
-                                   stage.count(phoneme) != 0;
-                        });
+                    covered = anyStage &&
+                              std::all_of(tables->second.begin(), tables->second.end(),
+                                          [&](const std::set<std::string> &stage) {
+                                              return stage.empty() || stage.count(tagged) != 0 ||
+                                                     stage.count(phoneme) != 0;
+                                          });
                 } else {
                     covered = flat->second.count(phoneme) != 0;
                 }

@@ -904,12 +904,13 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_ReportsPhonemeCoverageByLanguage) {
     BOOST_CHECK(none.readiness == wolf::Readiness::Unavailable);
     BOOST_CHECK(session.probe(singer, "yue").readiness == wolf::Readiness::Cold);
 
-    // Empty stage tables are ignored: no table carries a key, so coverage stays Unknown.
+    // A call with only empty stage tables records a known zero inventory, not Unknown.
     session.setSingerPhonemeTables(singer, {{}, {}});
-    BOOST_CHECK(session.probe(singer, "cmn").coverageKind ==
-                wolf::LanguageStatus::CoverageKind::Unknown);
-    BOOST_CHECK(session.probe(singer, "yue").coverageKind ==
-                wolf::LanguageStatus::CoverageKind::Unknown);
+    const auto emptyCmn = session.probe(singer, "cmn");
+    BOOST_CHECK(emptyCmn.coverageKind == wolf::LanguageStatus::CoverageKind::Exact);
+    BOOST_CHECK_EQUAL(emptyCmn.coverage, 0.0);
+    BOOST_CHECK(emptyCmn.readiness == wolf::Readiness::Unavailable);
+    BOOST_CHECK(session.probe(singer, "yue").readiness == wolf::Readiness::Unavailable);
 
     // The flat setter is language-agnostic and replaces the stage tables. A later stage-table
     // call replaces the flat table in turn.
