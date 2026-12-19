@@ -63,11 +63,13 @@ def path_overlap(args, sources: list) -> str:
         return f"--verify {args.verify} contains --out {args.out}"
     # A directory strictly below --out is scratch space owned by --out. The script empties --out
     # first and unpacks the archives into that directory afterwards, so it overlaps no source.
-    candidates = [(args.converted, "--converted")]
-    candidates += [(source, "source") for source in sources]
-    for candidate, label in candidates:
-        if same_or_inside(args.verify, candidate) or same_or_inside(candidate, args.verify):
-            return f"--verify {args.verify} overlaps {label} {candidate}"
+    # Likewise a directory strictly below --converted but outside every source is safe scratch
+    # space, because emptying it removes no package and unpacking into it touches no package.
+    if same_or_inside(args.converted, args.verify):
+        return f"--verify {args.verify} contains --converted {args.converted}"
+    for source in sources:
+        if same_or_inside(args.verify, source) or same_or_inside(source, args.verify):
+            return f"--verify {args.verify} overlaps source {source}"
     return ""
 
 

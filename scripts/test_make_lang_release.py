@@ -90,8 +90,16 @@ class MakeLangReleasePathTest(unittest.TestCase):
         self.assert_rejected_without_deleting(
             verify, [sentinel, converted_sentinel, self.out / "sentinel.txt"])
 
-    def test_verify_inside_converted_is_rejected_before_deleting(self):
+    def test_verify_inside_converted_is_supported(self):
         verify = self.converted / "verify"
+        code, stderr = self.run_release(verify)
+        self.assertEqual(code, 0, stderr)
+        self.assertTrue((verify / PACKAGE / "desc.json").is_file())
+        self.assertTrue((self.out / "manifest.json").is_file())
+        self.assertTrue((self.source / "desc.json").is_file())
+
+    def test_verify_inside_a_source_is_rejected_before_deleting(self):
+        verify = self.source / "verify"
         sentinel = self.write_sentinel(verify)
         self.assert_rejected_without_deleting(
             verify, [sentinel, self.source / "sentinel.txt", self.out / "sentinel.txt"])
