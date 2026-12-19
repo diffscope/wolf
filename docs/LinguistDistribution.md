@@ -1,4 +1,4 @@
-﻿# wolf 公共语言包发布与 vcpkg 端口
+# wolf 公共语言包发布与 vcpkg 端口
 
 本文规定公共语言包的**形态、身份、版本模型与发布渠道**，以及 wolf 的 **vcpkg 端口拓扑**。
 
@@ -101,6 +101,8 @@ python3 scripts/convert-g2p-packages.py \
 **管线对同一输入产出不同结果时必须抬升该位。** 判据不只覆盖声明的形状，也覆盖链对同一歌词的产出（A83）。否则两个内容不同的包使用同一版本，而 spec 2.4 §版本 要求同一身份的内容相同，消费方拿到哪一个取决于下载到的是哪一个。
 
 本发布做了一次性基线重置：所有包取 `1.0.0.0`，`compatVersion` 同值（`RELEASE_BASELINE`，A82）。因此当前区间是单点，第四段暂不体现打包修订号。同一源资源再次重建时第四段照常递增，例如变为 `1.0.0.1`，`compatVersion` 回到修订号下沿，区间从下沿重新变宽。手工编写的 `wolf/lang-zxx` 同为 `1.0.0.0`。
+
+下一次重建把转换包与 `wolf/lang-zxx` 一并抬到 `1.0.0.1`，`compatVersion` 保持 `1.0.0.0`。`wolf/lang-zxx` 本次抬升同时把 `defaultLyric` 纳入已发布归档，避免与旧 `1.0.0.0` 归档同版本不同内容。
 
 **vcpkg 的 `port-version` 与打包修订号是两个轴。** `port-version` 记录端口配方在同一个上游版本下的修正，打包修订号记录归档内容的产出次序。换一次 release 抬升 `wolf-lang-packages` 的 `version-string`（等于 bundleVersion），只改端口配方才抬升它的 `port-version`。三个端口当前的 `port-version` 分别是 `synthrt-main` 为 11、`wolf-lang-packages` 为 1、`cpp-pinyin2` 为 1。
 
