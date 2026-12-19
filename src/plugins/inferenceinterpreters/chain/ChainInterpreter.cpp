@@ -654,6 +654,10 @@ namespace wolf::chain {
                     word.pronunciation = group->front();
                     word.candidates = *group;
                     word.hitSource = G2pApi::HitSource::Dict;
+                    // A producing step that succeeds replaces an earlier word-level failure, as
+                    // the fallback step does. Without this the hit would be discarded, because
+                    // collect() reports the pronunciation only when the word has no error.
+                    word.error = G2pApi::Error::None;
                 }
             }
 
@@ -761,19 +765,43 @@ namespace wolf::chain {
                 return {};
             }
 
-            static srt::Expected<void>
-                convertRun(G2pApi::Executive *backend, const std::vector<std::size_t> &run,
-                           std::vector<ChainWord> &words) {
+            srt::Expected<void> convertRun(G2pApi::Executive *backend,
+                                           const std::vector<std::size_t> &run,
+                                           std::vector<ChainWord> &words) {
                 G2pApi::StartInput request;
                 request.lyrics.reserve(run.size());
                 for (const auto index : run) {
                     request.lyrics.push_back(words[index].text);
                 }
-                auto response = backend->start(request);
-                if (!response) {
-                    return response.takeError();
+                // The backend is idle between the caller's stop check and its start, and a stop
+                // request that finds an unclaimed idle executive is dropped. The claim covers that
+                // interval and opens before the check: a request that arrives before the claim is
+                // seen by the check, and one that arrives after it is recorded by the backend. A
+                // request pending before the start therefore prevents the chunk from running, and
+                // one that arrives after the start cancels it through the backend itself.
+                std::unique_ptr<G2pApi::Result> result;
+                bool retried = false;
+                for (;;) {
+                    StartClaimGuard claim(*backend);
+                    if (stopRequested()) {
+                        return {};
+                    }
+                    auto response = backend->start(request);
+                    if (!response) {
+                        return response.takeError();
+                    }
+                    result = response.take();
+                    // A backend that reports Canceled although this conversion has no pending stop
+                    // request was canceled by a request left over from an earlier conversion, and
+                    // its start has consumed that request. The chunk is run once more. A stop
+                    // request for this conversion sets the flag of this executive before it
+                    // reaches the backend, so the check excludes that case.
+                    if (backend->state() == srt::ITask::Canceled && !stopRequested() && !retried) {
+                        retried = true;
+                        continue;
+                    }
+                    break;
                 }
-                const auto result = response.take();
                 const auto available = result->words.size();
                 // A backend that was stopped returns the words it finished, and its task state says
                 // so. The finished part is therefore kept instead of being discarded with the

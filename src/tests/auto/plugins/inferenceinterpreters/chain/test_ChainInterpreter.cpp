@@ -124,7 +124,7 @@ namespace {
     // or reports a short batch. The package ids are shared by the cases in this file because the
     // temporary roots are removed before each one runs.
     void writeStubChain(const fs::path &root, const std::string &steps, int holdMs,
-                        bool failBatch = false) {
+                        bool failBatch = false, std::size_t dropWords = 0) {
         fs::remove_all(root);
         fs::create_directories(root / "backend" / "inferences" / "g2p");
         fs::create_directories(root / "chain" / "inferences" / "g2p");
@@ -141,8 +141,8 @@ namespace {
     "level": 1,
     "variant": "stub-miscount",
     "exports": { "languages": [ { "language": "eng", "scheme": "arpabet" } ] },
-    "configuration": { "dropWords": 0, "holdMs": )" << holdMs << R"(, "failBatch": )"
-            << (failBatch ? "true" : "false") << R"( }
+    "configuration": { "dropWords": )" << dropWords << R"(, "holdMs": )" << holdMs
+            << R"(, "failBatch": )" << (failBatch ? "true" : "false") << R"( }
 })";
         std::ofstream(root / "chain" / "desc.json") << R"({
     "$version": "1.0",
@@ -831,6 +831,89 @@ BOOST_AUTO_TEST_CASE(test_ChainInterpreter_StopsBetweenModelBatches) {
     BOOST_CHECK_EQUAL(words[0].pronunciation, "a");
     BOOST_CHECK(words[1].pronunciation.empty());
     BOOST_CHECK(words[2].pronunciation.empty());
+
+    fs::remove_all(root);
+}
+
+// A model step can report a word-level error and leave the word without a pronunciation. A
+// later producing step that succeeds replaces that failure, as the fallback step does. The
+// dictionary hit therefore becomes the result instead of being discarded because the old error
+// is still present.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_DictionaryHitReplacesAModelError) {
+    const auto root = fs::temp_directory_path() / "wolf-chain-dict-after-error";
+    writeStubChain(root,
+                   R"({ "step": "model", "params": { "role": "backend" } },
+                      { "step": "dict", "params": { "file": "./dict.txt" } })",
+                   0, false, 1);
+    std::ofstream(root / "chain" / "inferences" / "g2p" / "dict.txt") << "a\tp q\n";
+
+    srt::SynthUnit unit;
+    unit.setPackagePaths({root});
+    unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+    auto handle = unit.openPackage(root / "chain", srt::SynthUnit::Load);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(handle),
+                          "the chain package should have loaded: " + wolf::test::why(handle));
+    auto *spec = handle->contribution("inference", "g2p")->as<srt::InferenceSpec>();
+    BOOST_REQUIRE(spec != nullptr);
+
+    G2pApi::ImportOptions importOptions{};
+    G2pApi::RuntimeOptions runtimeOptions{};
+    runtimeOptions.binding = {"eng", "arpabet"};
+    auto executive = spec->createInference(importOptions, runtimeOptions);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(executive), wolf::test::why(executive));
+    auto *chain = static_cast<G2pApi::Executive *>(executive->get());
+
+    G2pApi::StartInput input;
+    input.lyrics = {"a"};
+    auto result = chain->start(input);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(result), wolf::test::why(result));
+    BOOST_CHECK(chain->state() == srt::ITask::Succeeded);
+    BOOST_REQUIRE_EQUAL((*result)->words.size(), 1u);
+    BOOST_CHECK((*result)->words[0].error == G2pApi::Error::None);
+    BOOST_CHECK((*result)->words[0].hitSource == G2pApi::HitSource::Dict);
+    BOOST_CHECK_EQUAL((*result)->words[0].pronunciation, "p q");
+    BOOST_REQUIRE(!(*result)->words[0].candidates.empty());
+    BOOST_CHECK_EQUAL((*result)->words[0].candidates.front(), "p q");
+
+    fs::remove_all(root);
+}
+
+// The fallback step keeps replacing an earlier word-level failure: a word that the model could
+// not produce is returned as the original lyric with no error.
+BOOST_AUTO_TEST_CASE(test_ChainInterpreter_FallbackReplacesAModelError) {
+    const auto root = fs::temp_directory_path() / "wolf-chain-fallback-after-error";
+    writeStubChain(root,
+                   R"({ "step": "model", "params": { "role": "backend" } },
+                      { "step": "fallback", "params": { "useOriginal": true } })",
+                   0, false, 1);
+
+    srt::SynthUnit unit;
+    unit.setPackagePaths({root});
+    unit.setPluginPaths("inference", {fs::path(WOLF_TEST_INFERENCE_PLUGIN_DIR)});
+    auto handle = unit.openPackage(root / "chain", srt::SynthUnit::Load);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(handle),
+                          "the chain package should have loaded: " + wolf::test::why(handle));
+    auto *spec = handle->contribution("inference", "g2p")->as<srt::InferenceSpec>();
+    BOOST_REQUIRE(spec != nullptr);
+
+    G2pApi::ImportOptions importOptions{};
+    G2pApi::RuntimeOptions runtimeOptions{};
+    runtimeOptions.binding = {"eng", "arpabet"};
+    auto executive = spec->createInference(importOptions, runtimeOptions);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(executive), wolf::test::why(executive));
+    auto *chain = static_cast<G2pApi::Executive *>(executive->get());
+
+    G2pApi::StartInput input;
+    input.lyrics = {"a"};
+    auto result = chain->start(input);
+    BOOST_REQUIRE_MESSAGE(static_cast<bool>(result), wolf::test::why(result));
+    BOOST_CHECK(chain->state() == srt::ITask::Succeeded);
+    BOOST_REQUIRE_EQUAL((*result)->words.size(), 1u);
+    BOOST_CHECK((*result)->words[0].error == G2pApi::Error::None);
+    BOOST_CHECK((*result)->words[0].hitSource == G2pApi::HitSource::Fallback);
+    BOOST_CHECK_EQUAL((*result)->words[0].pronunciation, "a");
+    BOOST_REQUIRE_EQUAL((*result)->words[0].candidates.size(), 1u);
+    BOOST_CHECK_EQUAL((*result)->words[0].candidates.front(), "a");
 
     fs::remove_all(root);
 }

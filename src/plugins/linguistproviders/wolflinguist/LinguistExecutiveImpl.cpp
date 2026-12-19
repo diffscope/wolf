@@ -107,16 +107,18 @@ namespace wolf {
     template <class Stage, class Input>
     auto LinguistExecutiveImpl::runStage(Stage &stage, const Input &input)
         -> decltype(stage.start(input)) {
-        // The flag is checked after the stage has been created, and only then. A stop request
-        // that arrives after the check by the caller but before the stage is published cannot be
-        // forwarded to any stage, and a stage started afterwards would run its whole batch
-        // without interruption. With this check, such a stop request is either detected here or,
-        // if it arrives after the stage is published, forwarded to the stage, whose start consumes
-        // it.
-        if (stopRequested()) {
-            return nullptr;
-        }
-        auto converted = stage.start(input);
+        // The stage is idle between the stop check and its start, and a stop request that finds an
+        // unclaimed idle executive is dropped. The claim covers that interval and opens before
+        // the check: a request that arrives before the claim is seen by the check, and one that
+        // arrives after it is recorded by the stage and observed at the entry of its runBatch().
+        const auto startClaimed = [&]() -> decltype(stage.start(input)) {
+            StartClaimGuard claim(stage);
+            if (stopRequested()) {
+                return nullptr;
+            }
+            return stage.start(input);
+        };
+        auto converted = startClaimed();
         if (!converted) {
             return converted.takeError();
         }
@@ -125,7 +127,7 @@ namespace wolf {
         // that request. The batch is therefore run again. A stop request for this conversion sets
         // the flag of this executive before it reaches the stage, so the check excludes that case.
         if (stage.state() == srt::ITask::Canceled && !stopRequested()) {
-            converted = stage.start(input);
+            converted = startClaimed();
         }
         return converted;
     }

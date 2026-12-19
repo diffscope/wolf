@@ -10,6 +10,53 @@
 
 namespace wolf {
 
+    /// A contract-independent view of the start-claim handshake.
+    ///
+    /// Each ExecutiveBase implements this interface, so an owner can claim the start interval of
+    /// a child without knowing the contract type of the child. A child that does not implement
+    /// it has no start-claim window and keeps its previous behavior.
+    class StartClaimable {
+    public:
+        virtual ~StartClaimable() = default;
+
+        /// Marks the interval in which the owner is about to start this executive.
+        virtual void claimStart() noexcept = 0;
+
+        /// Ends the interval opened by claimStart().
+        virtual void releaseStart() noexcept = 0;
+    };
+
+    /// Claims the start interval of an executive for the lifetime of the guard.
+    ///
+    /// The guard applies to every exit path, including an exception thrown by the start call.
+    template <class Executive>
+    class StartClaimGuard {
+    public:
+        explicit StartClaimGuard(Executive &executive) noexcept {
+#if defined(_CPPRTTI) || defined(__GXX_RTTI) || defined(__cpp_rtti)
+            m_claim = dynamic_cast<StartClaimable *>(&executive);
+#else
+            static_cast<void>(executive);
+            m_claim = nullptr;
+#endif
+            if (m_claim != nullptr) {
+                m_claim->claimStart();
+            }
+        }
+
+        ~StartClaimGuard() {
+            if (m_claim != nullptr) {
+                m_claim->releaseStart();
+            }
+        }
+
+        StartClaimGuard(const StartClaimGuard &) = delete;
+        StartClaimGuard &operator=(const StartClaimGuard &) = delete;
+
+    private:
+        StartClaimable *m_claim = nullptr;
+    };
+
     /// Shared implementation of the task interface of every executive in this repository.
     ///
     /// ExecutiveTask specifies that interface and the five properties it must have. This class
@@ -40,6 +87,11 @@ namespace wolf {
     /// A stop that races with the task's settlement is discarded when settlement already consumed
     /// the stop flag, so it cannot leak into the next run.
     ///
+    /// A child executive that an owner starts through createChild() is idle between the owner's
+    /// stop check and the child's start(), and an unclaimed stop for an idle executive is dropped.
+    /// StartClaimGuard claims the child's start interval around the owner's check and start call,
+    /// so a stop in that window reaches the child's runBatch() entry check instead.
+    ///
     /// \par Destruction
     /// A base class destructor runs after the members of the derived class are destroyed, and
     /// this class therefore cannot wait for a run on their behalf. A derived class whose
@@ -48,7 +100,7 @@ namespace wolf {
     ///
     /// This header is internal to the repository and is not installed.
     template <class Base, class Input, class Result>
-    class ExecutiveBase : public Base {
+    class ExecutiveBase : public Base, public StartClaimable {
     public:
         using Batch = srt::Expected<std::unique_ptr<Result>>;
 
@@ -69,12 +121,12 @@ namespace wolf {
         ///
         /// The interval starts before the typed start() is called, so a stop request that arrives
         /// between enrolment and the task's Running state still reaches runBatch().
-        void claimStart() noexcept {
+        void claimStart() noexcept override {
             m_startClaimed.store(true, std::memory_order_release);
         }
 
         /// Ends the interval opened by claimStart().
-        void releaseStart() noexcept {
+        void releaseStart() noexcept override {
             m_startClaimed.store(false, std::memory_order_release);
         }
 
