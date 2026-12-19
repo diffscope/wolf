@@ -226,6 +226,17 @@ namespace wolf {
             // slot with outstanding conversions remains alive until they return.
             int outstanding = 0;
 
+            // Moves all idle executives into \a out. The caller holds the session lock and
+            // destroys them before the slot that owns their pipeline is destroyed.
+            void takeIdle(std::vector<std::unique_ptr<LinguistApi::Executive>> &out) {
+                for (auto &entry : idle) {
+                    for (auto &executive : entry.second) {
+                        out.push_back(std::move(executive));
+                    }
+                }
+                idle.clear();
+            }
+
             ~Slot() {
                 // Every executive comes from createOwnedLinguist(), and releasing one detaches it
                 // from the pipeline. The executives are destroyed first, while their pipeline still
@@ -697,6 +708,7 @@ namespace wolf {
         // dictionaries. Closing them under the session lock would make every probe() on every
         // singer wait, and a host rescans after every installation.
         std::map<SingerKey, SlotPtr> dropped;
+        std::vector<std::unique_ptr<LinguistApi::Executive>> discarded;
         {
             std::lock_guard<std::mutex> guard(m_impl->mutex);
             m_impl->catalog = built;
@@ -718,17 +730,20 @@ namespace wolf {
                 it = present.count(it->first) != 0 ? std::next(it)
                                                    : m_impl->singerPhonemeTables.erase(it);
             }
-            // Idle entries are destroyed now, and lent entries are destroyed when they return.
-            // Emptying the pool immediately would destroy an executive during a conversion, and
-            // hosts rescan during editing.
+            // Idle entries of a slot that a conversion still uses are detached and destroyed
+            // outside the lock. The slot remains alive for its leased executive, but it accepts no
+            // new lease and keeps no idle executive. Idle entries of unused slots are destroyed
+            // with the slot in dropped.
             for (auto &[key, slot] : m_impl->slots) {
                 if (slot->outstanding == 0) {
                     continue;
                 }
+                slot->takeIdle(discarded);
                 m_impl->retiring.push_back(slot);
             }
             dropped.swap(m_impl->slots);
         }
+        discarded.clear();
         dropped.clear();
     }
 
@@ -740,6 +755,7 @@ namespace wolf {
 
         // Destroyed after the lock is released, as in refresh().
         std::vector<SlotPtr> dropped;
+        std::vector<std::unique_ptr<LinguistApi::Executive>> discarded;
         {
             std::lock_guard<std::mutex> guard(m_impl->mutex);
             // An empty version names the singer only when the catalog holds exactly one version
@@ -780,6 +796,7 @@ namespace wolf {
                     continue;
                 }
                 if (it->second->outstanding != 0) {
+                    it->second->takeIdle(discarded);
                     m_impl->retiring.push_back(it->second);
                 }
                 dropped.push_back(std::move(it->second));
@@ -793,6 +810,7 @@ namespace wolf {
                 it = names(it->first) ? m_impl->warmed.erase(it) : std::next(it);
             }
         }
+        discarded.clear();
         dropped.clear();
     }
 

@@ -1,15 +1,25 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <synthrt/Core/PackageHandle.h>
 #include <synthrt/Core/SynthUnit.h>
+#include <synthrt/SVS/InferenceInterpreter.h>
+#include <synthrt/SVS/InferenceInterpreterPlugin.h>
 #include <synthrt/Support/Error.h>
 
+#include <wolf/Api/Inferences/S2p/1/S2pApiL1.h>
 #include <wolf/Linguist/LinguistContrib.h>
 #include <wolf/Session/LinguistSession.h>
 
@@ -20,6 +30,7 @@
 
 namespace fs = std::filesystem;
 namespace LinguistApi = wolf::Api::Linguist::L1;
+namespace S2pApi = wolf::Api::S2p::L1;
 
 namespace {
 
@@ -53,6 +64,306 @@ namespace {
             return input;
         }
     };
+
+}
+
+namespace {
+
+    std::mutex gateMutex;
+    std::condition_variable gateChanged;
+    bool gateEntered = false;
+    bool gateReleased = false;
+    std::atomic<int> s2pDestroyed{0};
+
+    class CountedConfiguration : public srt::ContribConfiguration {
+    public:
+        CountedConfiguration()
+            : ContribConfiguration(srt::ContribContractTriplet(
+                  S2pApi::Contract.interfaceId(), S2pApi::Contract.level(), "counted-s2p")) {
+        }
+    };
+
+    // A minimal S2P stage whose destructor is observable and whose batch can be held on an
+    // explicit event. The session test uses it to observe when an idle executive of a retiring
+    // slot is destroyed.
+    class CountedS2pExecutive : public S2pApi::Executive {
+    public:
+        explicit CountedS2pExecutive(srt::InferenceSpec &spec) : S2pApi::Executive(spec) {
+        }
+
+        ~CountedS2pExecutive() override {
+            s2pDestroyed.fetch_add(1, std::memory_order_acq_rel);
+        }
+
+        srt::Expected<void> initialize(const S2pApi::InitArgs &) override {
+            return {};
+        }
+
+        srt::Expected<std::unique_ptr<S2pApi::Result>>
+            start(const S2pApi::StartInput &input) override {
+            if (std::find(input.pronunciations.begin(), input.pronunciations.end(), "hold") !=
+                input.pronunciations.end()) {
+                std::unique_lock<std::mutex> lock(gateMutex);
+                gateEntered = true;
+                gateChanged.notify_all();
+                gateChanged.wait(lock, [] { return gateReleased; });
+            }
+            auto result = std::make_unique<S2pApi::Result>();
+            result->phonemes.reserve(input.pronunciations.size());
+            for (const auto &pronunciation : input.pronunciations) {
+                result->phonemes.push_back(std::vector<std::string>{pronunciation});
+            }
+            return result;
+        }
+
+        srt::Expected<void> startAsync(std::shared_ptr<const S2pApi::StartInput>,
+                                       S2pApi::Executive::AsyncCallback) override {
+            return srt::Error(srt::Error::FeatureNotSupported,
+                              "the counted S2P test stage does not support async execution");
+        }
+
+        srt::ITask::State state() const noexcept override {
+            return srt::ITask::State::Succeeded;
+        }
+
+    protected:
+        srt::Expected<void> quit() override {
+            return {};
+        }
+
+        srt::Expected<void> wait() override {
+            return {};
+        }
+    };
+
+    class CountedS2pInterpreter final : public srt::InferenceInterpreter {
+    public:
+        srt::Expected<std::unique_ptr<srt::ContribExports>>
+            createExports(const srt::ContribSpec &) const override {
+            auto result = std::make_unique<S2pApi::Exports>();
+            result->languages = {{"nld", "test"}};
+            result->openSet = true;
+            result->preservesSymbols = true;
+            return std::unique_ptr<srt::ContribExports>(std::move(result));
+        }
+
+        srt::Expected<std::unique_ptr<srt::ContribConfiguration>>
+            createConfiguration(const srt::ContribSpec &) const override {
+            return std::unique_ptr<srt::ContribConfiguration>(new CountedConfiguration());
+        }
+
+        srt::Expected<std::unique_ptr<srt::ContribImportOptions>>
+            createImportOptions(const srt::ContribSpec &,
+                                const srt::JsonValue &) const override {
+            return std::unique_ptr<srt::ContribImportOptions>(
+                new S2pApi::ImportOptions());
+        }
+
+        srt::Expected<std::unique_ptr<srt::InferenceExecutive>>
+            createInference(srt::InferenceSpec &spec, const srt::ContribImportOptions &,
+                            const srt::InferenceRuntimeOptions &) override {
+            return std::unique_ptr<srt::InferenceExecutive>(new CountedS2pExecutive(spec));
+        }
+    };
+
+    class CountedS2pPlugin final : public srt::InferenceInterpreterPlugin {
+    public:
+        srt::Expected<std::unique_ptr<srt::ContribInterpreter>>
+            create(const srt::ContribContractTriplet &triplet) override {
+            if (triplet.interfaceId() == S2pApi::Contract.interfaceId() &&
+                triplet.level() == S2pApi::Contract.level() &&
+                triplet.variant() == "counted-s2p") {
+                return std::unique_ptr<srt::ContribInterpreter>(new CountedS2pInterpreter());
+            }
+            return srt::Error(srt::Error::InvalidArgument,
+                              "unsupported counted inference interpreter contract");
+        }
+    };
+
+    stdc::json::Value countedMetadata() {
+        return stdc::json::Object{
+            {"name", "wolfstubcounted"},
+            {"interpreters", stdc::json::Array{stdc::json::Object{
+                                 {"interface", S2pApi::Contract.interfaceId()},
+                                 {"level", S2pApi::Contract.level()},
+                                 {"variant", "counted-s2p"},
+                             }}},
+        };
+    }
+
+    STDC_EXPORT_STATIC_PLUGIN(CountedS2pPlugin, srt::InferenceInterpreterPlugin::IID,
+                              countedMetadata())
+
+    void writeFile(const fs::path &path, const char *text) {
+        fs::create_directories(path.parent_path());
+        std::ofstream stream(path, std::ios::binary);
+        stream << text;
+    }
+
+    struct TemporaryPackage {
+        fs::path root;
+
+        TemporaryPackage() {
+            static std::atomic<unsigned> counter{0};
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            root = fs::temp_directory_path() /
+                   ("wolf-session-pool-" + std::to_string(stamp) + "-" +
+                    std::to_string(counter.fetch_add(1)));
+            fs::create_directories(root);
+            writePackage();
+        }
+
+        ~TemporaryPackage() {
+            std::error_code error;
+            fs::remove_all(root, error);
+        }
+
+        void writePackage() {
+            writeFile(root / "desc.json", R"({
+    "$version": "1.0",
+    "id": "wolf/test-session-counted",
+    "version": "1.0.0.0",
+    "runtimeLevel": 1,
+    "contributions": {
+        "singer": [ { "id": "s", "path": "./singers/s/singer.json" } ],
+        "linguist": [ { "id": "nld", "path": "./linguists/nld/linguist.json" } ],
+        "inference": [
+            { "id": "g2p", "path": "./inferences/g2p/inference.json" },
+            { "id": "s2p", "path": "./inferences/s2p/inference.json" }
+        ]
+    }
+})");
+            writeFile(root / "singers" / "s" / "singer.json", R"({
+    "interface": "org.openvpi.wolf.test.Singer",
+    "level": 1,
+    "variant": "stub",
+    "name": "Counted Singer",
+    "exports": {
+        "languages": { "nld": "lang/nld" },
+        "defaultLanguage": "nld"
+    },
+    "imports": [
+        { "role": "lang/nld", "ref": ":linguist/nld" }
+    ]
+})");
+            writeFile(root / "linguists" / "nld" / "linguist.json", R"({
+    "interface": "org.openvpi.wolf.linguist.WolfLinguist",
+    "level": 1,
+    "variant": "wolf",
+    "name": "Counted Linguist",
+    "language": "nld",
+    "scheme": "test",
+    "exports": { "phonemes": [], "openSet": true },
+    "configuration": {},
+    "imports": [
+        { "role": "linguist/g2p", "ref": ":inference/g2p" },
+        { "role": "linguist/s2p", "ref": ":inference/s2p" }
+    ]
+})");
+            writeFile(root / "inferences" / "g2p" / "inference.json", R"({
+    "interface": "org.openvpi.wolf.inference.G2P",
+    "level": 1,
+    "variant": "stub-miscount",
+    "name": "Counted test G2P",
+    "exports": {
+        "languages": [ { "language": "nld", "scheme": "test" } ]
+    },
+    "configuration": { "dropWords": 0, "holdMs": 0 }
+})");
+            writeFile(root / "inferences" / "s2p" / "inference.json", R"({
+    "interface": "org.openvpi.wolf.inference.S2P",
+    "level": 1,
+    "variant": "counted-s2p",
+    "name": "Counted test S2P",
+    "exports": {
+        "languages": [ { "language": "nld", "scheme": "test" } ],
+        "phonemes": [],
+        "openSet": true
+    },
+    "configuration": {}
+})");
+        }
+    };
+
+    void checkRetiredSlotDropsIdleExecutives(bool useRelease) {
+        TemporaryPackage temporary;
+        srt::SynthUnit unit;
+        wolf::test::configure(unit, {temporary.root.parent_path()});
+        auto opened = unit.openPackage(temporary.root, srt::SynthUnit::Load);
+        if (!opened) {
+            BOOST_FAIL("the counted package should have loaded: " + opened.error().toString());
+        }
+        auto package = opened.take();
+        {
+            std::lock_guard<std::mutex> lock(gateMutex);
+            gateEntered = false;
+            gateReleased = false;
+        }
+        s2pDestroyed.store(0, std::memory_order_release);
+
+        wolf::LinguistSession session(unit);
+        const wolf::SingerRef singer{
+            srt::ContribLocator(package.id(), "singer", "s"), package.version()};
+        BOOST_REQUIRE(session.warm(singer, "nld"));
+
+        const auto run = [&](const char *word) {
+            LinguistApi::ConvertInput input;
+            input.depth = LinguistApi::Depth::Onsets;
+            input.words.push_back({word, std::nullopt, std::nullopt});
+            return session.convert(singer, "nld", input);
+        };
+
+        // The first conversion creates the S2P child of the executive that warm() retained and
+        // leaves that executive idle with the child alive.
+        auto first = run("ok");
+        if (!first) {
+            BOOST_FAIL("the first conversion should have run: " + first.error().toString());
+        }
+        BOOST_CHECK_EQUAL(s2pDestroyed.load(std::memory_order_acquire), 0);
+
+        // The second conversion borrows the idle executive and holds it in the S2P stage. A third
+        // conversion creates a second executive, which returns to the pool while the slot still
+        // has one outstanding lease.
+        std::thread blocker([&] {
+            (void) session.convert(singer, "nld", Line({"hold"}, LinguistApi::Depth::Onsets));
+        });
+        bool entered = false;
+        {
+            std::unique_lock<std::mutex> lock(gateMutex);
+            entered = gateChanged.wait_for(lock, std::chrono::seconds(10),
+                                           [] { return gateEntered; });
+        }
+        bool secondReturned = false;
+        if (entered) {
+            auto second = run("ok");
+            secondReturned = static_cast<bool>(second);
+        }
+        const int beforeRetire = s2pDestroyed.load(std::memory_order_acquire);
+        if (secondReturned) {
+            if (useRelease) {
+                session.release(singer);
+            } else {
+                session.refresh();
+            }
+        }
+        const int afterRetire = s2pDestroyed.load(std::memory_order_acquire);
+
+        {
+            std::lock_guard<std::mutex> lock(gateMutex);
+            gateReleased = true;
+        }
+        gateChanged.notify_all();
+        blocker.join();
+        const int afterReturn = s2pDestroyed.load(std::memory_order_acquire);
+
+        BOOST_REQUIRE_MESSAGE(entered, "the blocking conversion did not reach the S2P stage");
+        BOOST_REQUIRE_MESSAGE(secondReturned, "the conversion that refills the idle pool failed");
+        BOOST_CHECK_EQUAL(beforeRetire, 0);
+        // The idle executive of the retiring slot is destroyed during refresh() or release()
+        // while the borrowed executive is still in flight.
+        BOOST_CHECK_EQUAL(afterRetire, 1);
+        BOOST_CHECK_EQUAL(afterReturn, 2);
+    }
 
 }
 
@@ -1195,6 +1506,18 @@ BOOST_AUTO_TEST_CASE(test_LinguistSession_ReplaysACachedFailureWithItsCodeKind) 
     // without the prefix, so that a failure recorded without text does not read as "file not
     // found: file not found".
     BOOST_CHECK_MESSAGE(status.reason.find(kind + ": " + kind) == std::string::npos, status.reason);
+}
+
+// The idle executive of a slot that a refresh retires must be destroyed at the refresh, while the
+// executive that a running conversion borrowed remains alive until that conversion returns.
+BOOST_AUTO_TEST_CASE(test_LinguistSession_RefreshDropsIdleExecutivesOfABusySlot) {
+    checkRetiredSlotDropsIdleExecutives(false);
+}
+
+// The same rule applies to release: only the borrowed executive of the released slot survives
+// until the conversion returns.
+BOOST_AUTO_TEST_CASE(test_LinguistSession_ReleaseDropsIdleExecutivesOfABusySlot) {
+    checkRetiredSlotDropsIdleExecutives(true);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
