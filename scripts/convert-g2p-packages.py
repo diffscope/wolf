@@ -166,6 +166,11 @@ PACKAGING_REVISION = 5
 # traced back to the engine that produced it even though the version no longer says so.
 RELEASE_BASELINE = "1.0.0.0"
 
+# The next rebuild after the 1.0.0.0 release adds exports.languages to every converted G2P
+# declaration. It keeps the 1.0.0.0 compatibility floor but must not reuse the version whose
+# archives are already published with the old declaration shape.
+PACKAGE_VERSION = "1.0.0.1"
+
 
 def four_part(version: str, revision: int = None) -> str:
     parts = (version.split(".") + ["0", "0", "0"])[:3]
@@ -401,7 +406,7 @@ def write_pinyin_package(dict_source: Path, out_root: Path, repo_root: Path) -> 
     shows that this tree is engine payload and was never language content.
     """
     _, engine_ref = pinyin_engine_version(repo_root)
-    version = RELEASE_BASELINE
+    version = PACKAGE_VERSION
     directory = out_root / PINYIN_ID.replace("/", "-")
     if directory.exists():
         shutil.rmtree(directory)
@@ -624,7 +629,7 @@ def convert_suite(repo: Path, suite: str, out_root: Path, pinyin_floor: str,
                   multi_floor: str) -> dict:
     package_id, display = PACKAGES[suite]
     legacy = json.loads(git_show(repo, f"{SOURCE_SUBDIR}/{suite}/package.json"))
-    version = RELEASE_BASELINE
+    version = PACKAGE_VERSION
 
     directory = out_root / package_id.replace("/", "-")
     if directory.exists():
