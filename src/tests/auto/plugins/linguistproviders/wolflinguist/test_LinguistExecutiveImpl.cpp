@@ -228,11 +228,22 @@ BOOST_AUTO_TEST_CASE(executive_claims_a_stage_start_before_checking_for_stop) {
             failure = result.error().toString();
         }
     });
+    bool entered = false;
     {
         std::unique_lock<std::mutex> lock(g_claimGate.mutex);
-        BOOST_REQUIRE(g_claimGate.changed.wait_for(lock, std::chrono::seconds(10),
-                                                   [] { return g_claimGate.entered; }));
+        entered = g_claimGate.changed.wait_for(lock, std::chrono::seconds(10),
+                                               [] { return g_claimGate.entered; });
     }
+    if (!entered) {
+        {
+            std::lock_guard<std::mutex> guard(g_claimGate.mutex);
+            g_claimGate.released = true;
+            g_claimGate.changed.notify_all();
+        }
+        runner.join();
+        g_claimGate.disarm();
+    }
+    BOOST_REQUIRE_MESSAGE(entered, "the stage did not enter its claim window");
     (void) executive.stop();
     {
         std::lock_guard<std::mutex> guard(g_claimGate.mutex);
