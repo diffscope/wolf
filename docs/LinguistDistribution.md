@@ -155,16 +155,16 @@ python3 scripts/convert-g2p-packages.py \
 
 ### 4.1 当前发布
 
-当前 release 为 `lang-v1.0.0.0`（`scripts/vcpkg-ports/wolf-lang-packages/assets.cmake` 中的 `WOLF_LANG_PACKAGES_BUNDLE_VERSION`），含下列归档。
+当前 release 为 `lang-v1.0.0.1`（`scripts/vcpkg-ports/wolf-lang-packages/assets.cmake` 中的 `WOLF_LANG_PACKAGES_BUNDLE_VERSION`），含下列归档。
 
 | 包 | 版本 | 归档 |
 | :-- | :-- | :-- |
-| `wolf/g2p-multi` | 1.0.0.0 | `wolf-g2p-multi-1.0.0.0.zip` |
-| `wolf/g2p-pinyin` | 1.0.0.0 | `wolf-g2p-pinyin-1.0.0.0.zip` |
-| `wolf/lang-cmn`、`wolf/lang-yue` | 1.0.0.0 | `wolf-lang-cmn-1.0.0.0.zip`、`wolf-lang-yue-1.0.0.0.zip` |
-| `wolf/lang-deu`、`wolf/lang-eng`、`wolf/lang-fil`、`wolf/lang-fra`、`wolf/lang-ita`、`wolf/lang-kor`、`wolf/lang-por`、`wolf/lang-rus`、`wolf/lang-spa` | 1.0.0.0 | `wolf-lang-<iso>-1.0.0.0.zip` |
-| `wolf/lang-jpn` | 1.0.0.0 | `wolf-lang-jpn-1.0.0.0.zip` |
-| `wolf/lang-zxx` | 1.0.0.0 | `wolf-lang-zxx-1.0.0.0.zip` |
+| `wolf/g2p-multi` | 1.0.0.1 | `wolf-g2p-multi-1.0.0.1.zip` |
+| `wolf/g2p-pinyin` | 1.0.0.1 | `wolf-g2p-pinyin-1.0.0.1.zip` |
+| `wolf/lang-cmn`、`wolf/lang-yue` | 1.0.0.1 | `wolf-lang-cmn-1.0.0.1.zip`、`wolf-lang-yue-1.0.0.1.zip` |
+| `wolf/lang-deu`、`wolf/lang-eng`、`wolf/lang-fil`、`wolf/lang-fra`、`wolf/lang-ita`、`wolf/lang-kor`、`wolf/lang-por`、`wolf/lang-rus`、`wolf/lang-spa` | 1.0.0.1 | `wolf-lang-<iso>-1.0.0.1.zip` |
+| `wolf/lang-jpn` | 1.0.0.1 | `wolf-lang-jpn-1.0.0.1.zip` |
+| `wolf/lang-zxx` | 1.0.0.1 | `wolf-lang-zxx-1.0.0.1.zip` |
 
 套件顺序（`WOLF_LANG_PACKAGES_SUITES`）为 `multi;pinyin;cmn;deu;eng;fil;fra;ita;jpn;kor;por;rus;spa;yue;zxx`。
 
