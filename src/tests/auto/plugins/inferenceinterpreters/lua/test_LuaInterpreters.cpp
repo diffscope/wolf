@@ -188,6 +188,31 @@ end
     BOOST_CHECK_EQUAL(phonemes[3], "3");
 }
 
+BOOST_AUTO_TEST_CASE(test_LuaInterpreters_Utf8LenAndCharFollowTheStandard) {
+    srt::SynthUnit unit;
+    auto handle = load(unit, writePackage("utf8-bounds", "S2P", R"(
+function s2p(pronunciation)
+    local out = {}
+    out[#out + 1] = tostring(utf8.len(pronunciation, 2))
+    out[#out + 1] = tostring(utf8.len(pronunciation, 2, 4))
+    out[#out + 1] = tostring(utf8.len(pronunciation, -2))
+    out[#out + 1] = tostring(utf8.codepoint(pronunciation, -2))
+    out[#out + 1] = tostring(pcall(utf8.char, -1))
+    out[#out + 1] = tostring(pcall(utf8.char, 0x110000))
+    out[#out + 1] = tostring(pcall(utf8.char, 0xD800))
+    out[#out + 1] = tostring(utf8.char(0x10FFFF):len() == 4)
+    return out
+end
+)"));
+    if (!handle) {
+        BOOST_FAIL("the script should have loaded: " + handle.error().toString());
+    }
+    const auto phonemes = convert(*handle, "a\xE4\xB8\xAD\xC3\xA9");
+    const std::vector<std::string> expected = {"2",     "1",     "1",     "233",
+                                               "false", "false", "false", "true"};
+    BOOST_CHECK(phonemes == expected);
+}
+
 // utf8.offset with n == 0 resolves to the start of the character that contains the byte at
 // position i, as the standard library does. A continuation byte therefore steps back to its
 // leading byte.

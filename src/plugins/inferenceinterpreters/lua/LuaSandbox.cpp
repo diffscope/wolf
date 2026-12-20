@@ -68,18 +68,41 @@ namespace wolf::lua {
             std::string out;
             const auto count = lua_gettop(state);
             for (int i = 1; i <= count; ++i) {
-                encode(static_cast<std::uint32_t>(luaL_checkinteger(state, i)), out);
+                const auto code = luaL_checkinteger(state, i);
+                // The encoder writes standard UTF-8 up to four bytes, so it accepts Unicode scalar
+                // values only and rejects surrogates and values above U+10FFFF.
+                if (code < 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+                    return luaL_argerror(state, i, "value out of range");
+                }
+                encode(static_cast<std::uint32_t>(code), out);
             }
             lua_pushlstring(state, out.data(), out.size());
             return 1;
         }
 
+        lua_Integer relativePosition(lua_Integer position, std::size_t size) {
+            if (position >= 0) {
+                return position;
+            }
+            const auto converted = static_cast<lua_Integer>(size) + position + 1;
+            return converted < 0 ? 0 : converted;
+        }
+
         int utf8Len(lua_State *state) {
             std::size_t size = 0;
             const auto *text = luaL_checklstring(state, 1, &size);
-            std::size_t position = 0;
+            const auto start = relativePosition(luaL_optinteger(state, 2, 1), size);
+            const auto end = relativePosition(luaL_optinteger(state, 3, -1), size);
+            if (start < 1 || start - 1 > static_cast<lua_Integer>(size)) {
+                return luaL_error(state, "initial position out of string");
+            }
+            if (end - 1 >= static_cast<lua_Integer>(size)) {
+                return luaL_error(state, "final position out of string");
+            }
+            std::size_t position = static_cast<std::size_t>(start - 1);
+            const auto last = end - 1;
             lua_Integer length = 0;
-            while (position < size) {
+            while (static_cast<lua_Integer>(position) <= last) {
                 std::uint32_t code = 0;
                 const auto step = decodeUtf8(text + position, size - position, code);
                 if (step == 0) {
@@ -97,14 +120,18 @@ namespace wolf::lua {
         int utf8CodePoint(lua_State *state) {
             std::size_t size = 0;
             const auto *text = luaL_checklstring(state, 1, &size);
-            const auto from = static_cast<std::size_t>(luaL_optinteger(state, 2, 1));
-            const auto to = static_cast<std::size_t>(luaL_optinteger(state, 3, lua_Integer(from)));
-            if (from < 1 || to > size) {
-                return luaL_error(state, "out of bounds");
+            const auto from = relativePosition(luaL_optinteger(state, 2, 1), size);
+            const auto to = relativePosition(luaL_optinteger(state, 3, from), size);
+            if (from < 1) {
+                return luaL_error(state, "initial position out of string");
+            }
+            if (to > static_cast<lua_Integer>(size)) {
+                return luaL_error(state, "final position out of string");
             }
             int produced = 0;
-            std::size_t position = from - 1;
-            while (position < to) {
+            std::size_t position = static_cast<std::size_t>(from - 1);
+            const auto last = to - 1;
+            while (static_cast<lua_Integer>(position) <= last) {
                 std::uint32_t code = 0;
                 const auto step = decodeUtf8(text + position, size - position, code);
                 if (step == 0) {
