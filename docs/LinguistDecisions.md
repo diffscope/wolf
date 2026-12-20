@@ -47,6 +47,8 @@
 
 **A83 — 产出变化也算一次打包修订。** 打包修订号的判据从「声明形状变化」扩展为「声明形状或产出变化」，同一输入产生不同读音时抬第四位，`compatVersion` 不动。理由：上位规范的兼容承诺只点名六项公开表面，产出不在其中，而消费方真正依赖的是「这段歌词唱出来还是那个音」，这件事坏了无法从版本号看出。见 [LinguistDistribution.md](LinguistDistribution.md) 的「第四位版本号：打包修订号」与「wolf 的发布规则」。
 
+**A85 — 依赖目标可指向兼容区间内任意版本。** 用户决策 D1 把 wolf 的打包修订号定为第三方声库可依赖的最低版本。依赖方的 `dependencies[].version` 允许落在目标包某个候选的 `[compatVersion, version]` 闭区间内任意位置，不再要求等于兼容下沿。取区间下界是最宽松的写法，取更高修订让声库能要求 A83 定义的产出修复，提供方仍以抬升 `compatVersion` 淘汰破坏性旧目标。取舍在于放弃「依赖目标必须等于下沿」的单一规则，改由 lint 按同 id 的候选集合逐个区间核对并在失败时列出候选区间，跨包引用同时按声明的目标版本解析并在未声明依赖时报错。见 [LinguistDistribution.md](LinguistDistribution.md) 的「`compatVersion` 取值与强制」与「第四位版本号：打包修订号」。
+
 ### 已并入：语言域身份与组合
 
 **A3 — 语言身份是声明的 `(language, scheme)` 二元组。** 匹配键恒为二元组，贡献 ID 从不被解析。由此 G2P 与 S2P 作者无须知道任何 linguist 的 ID，第三方语言只要 `scheme` 相同即自动对接官方模块，错配在加载期硬失败。见 [LinguistDomainContract.md](LinguistDomainContract.md) 的「身份二元组」。

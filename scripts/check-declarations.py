@@ -27,17 +27,26 @@ exports.knownPhonemes of an Onset), a pipe-chain configuration with an unknown t
 verify step without entries, and a model step with an invalid batchSize. Checks that require the
 target of an import run only if the target package is among the packages given on the command
 line, and are skipped otherwise, because an unresolved target cannot be checked without guessing.
-Warnings report conventions the loader does not enforce, and declarations of contracts for which
-this script has no schema.
+A cross-package ref resolves through the dependency that the referring package declares for that
+package id at the declared target version, selecting the highest candidate whose closed interval
+[compatVersion, version] contains the target, as the loader does. Warnings report conventions the
+loader does not enforce, and declarations of contracts for which this script has no schema.
 
-Three rules are reported as errors although the loader does not reject the package at the same
-point. The first is the dependency floor (check_dependencies): a dependency on any version other
-than the compatibility floor of its target resolves at present but fails to resolve after the next
-revision of the target, so the lint rejects it before publication. The second is a singer language
-routed to a module that is not a linguist: the loader rejects it only if a linguist provider is
-loaded in the same transaction, and accepts it otherwise. The third is a singer language handle
-outside the ISO 639-3 grammar: the loader's singer language reader requires only a non-empty key
-and leaves the handle grammar to the linguist target, so the lint rejects a malformed key directly.
+Dependency declarations are checked with the loader's rules: dependencies must be an array, each
+entry may contain only id and version, ids and versions must be valid and representable, self and
+duplicate dependencies are rejected, and every non-local import ref must name a package id that
+dependencies declares. When the target package of a dependency is among the packages given on the
+command line, the dependency version must fall within the closed interval [compatVersion, version]
+of at least one candidate directory with that id, because the loader satisfies a dependency from
+such a candidate and otherwise reports it as unresolved. Multiple versions of one id are kept as a
+candidate set instead of being collapsed by id.
+
+Two rules are reported as errors although the loader does not reject the package at the same
+point. The first is a singer language routed to a module that is not a linguist: the loader
+rejects it only if a linguist provider is loaded in the same transaction, and accepts it
+otherwise. The second is a singer language handle outside the ISO 639-3 grammar: the loader's
+singer language reader requires only a non-empty key and leaves the handle grammar to the linguist
+target, so the lint rejects a malformed key directly.
 
 The chain configuration mirror is partial: the formatVersion field, step ordering, duplicate
 model roles and entry structure remain checked only by the loader.
@@ -196,9 +205,13 @@ CONTRACTS = {
 class PackageSet:
     """Indexes the packages given on the command line so that import refs can be resolved.
 
-    A ref names a package without a version, and the lint holds one copy of each package id. A ref
-    into another package therefore resolves only if that package is also given. Any other ref
-    remains unresolved, and the checks that require its target are skipped.
+    Several directories can carry the same package id at different versions. All of them are kept
+    as candidates, and a ref into another package resolves through the dependency that the
+    referring package declares: the declared target version selects the candidates whose closed
+    interval [compatVersion, version] contains it, and the highest such version wins, matching the
+    loader. A ref whose package id the referring package does not declare, or whose declared target
+    version no candidate satisfies, remains unresolved, and the checks that require its target are
+    skipped.
     """
 
     def __init__(self):
@@ -208,7 +221,32 @@ class PackageSet:
         desc = load_json(directory / "desc.json")
         package_id = desc.get("id")
         if isinstance(package_id, str):
-            self.by_id[package_id] = directory
+            self.by_id.setdefault(package_id, []).append(directory)
+
+    def candidates(self, package_id: str) -> list:
+        """Returns the readable candidates of a package id with their parsed intervals."""
+        candidates = []
+        for directory in self.by_id.get(package_id, []):
+            desc = load_json(directory / "desc.json")
+            version_text = desc.get("version")
+            compat_text = desc.get("compatVersion", version_text)
+            version = parse_version(version_text)
+            compat = parse_version(compat_text)
+            if is_representable_version(version) and is_representable_version(compat):
+                candidates.append((directory, compat, version))
+        return candidates
+
+    def declared_target(self, referrer: Path, package_id: str):
+        """Returns the parsed dependency version that referrer declares for package_id, or None."""
+        desc = load_json(referrer / "desc.json")
+        dependencies = desc.get("dependencies")
+        if not isinstance(dependencies, list):
+            return None
+        for dependency in dependencies:
+            if isinstance(dependency, dict) and dependency.get("id") == package_id:
+                requested = parse_version(dependency.get("version"))
+                return requested if is_representable_version(requested) else None
+        return None
 
     def resolve(self, ref, referrer: Path):
         """Returns the declaration that a ref names, or None if the ref is malformed or the
@@ -217,9 +255,20 @@ class PackageSet:
         if parts is None:
             return None
         package_id, category, contribution = parts
-        directory = referrer if not package_id else self.by_id.get(package_id)
-        if directory is None:
-            return None
+        if package_id:
+            requested = self.declared_target(referrer, package_id)
+            if requested is None:
+                return None
+            selected = None
+            for directory, compat, version in self.candidates(package_id):
+                if compat <= requested <= version:
+                    if selected is None or version > selected[1]:
+                        selected = (directory, version)
+            if selected is None:
+                return None
+            directory = selected[0]
+        else:
+            directory = referrer
         desc = load_json(directory / "desc.json")
         for entry in desc.get("contributions", {}).get(category, []):
             if isinstance(entry, dict) and entry.get("id") == contribution:
@@ -403,8 +452,9 @@ def imported_inference(declaration: dict, role: str, inferences: dict,
     """Returns the inference declaration that a role refers to, or None otherwise.
 
     A local ref (`:inference/id`) resolves against this package's declarations. A ref into another
-    package resolves only if that package is among the packages given on the command line; any
-    other ref is not resolved, because resolving it would require guessing.
+    package resolves only if the dependency that the referring package declares for it selects a
+    candidate whose interval contains the target version among the packages given on the command
+    line. Any other ref is not resolved, because resolving it would require guessing.
     """
     for item in imports_of(declaration):
         if item.get("role") != role:
@@ -677,8 +727,9 @@ def check_string_set(value, field: str, base: Path, where: str, errors: list) ->
 
 def check_desc(desc: dict, where: str, errors: list) -> None:
     """Checks the package identity fields using the grammar the loader applies."""
-    if not is_package_id(desc.get("id")):
-        errors.append(f"{where}: id {desc.get('id')!r} must be segments of letters, digits, _ "
+    package_id = desc.get("id")
+    if not is_package_id(package_id):
+        errors.append(f"{where}: id {package_id!r} must be segments of letters, digits, _ "
                       f"and - separated by /")
     for field in ("version", "compatVersion"):
         if field == "compatVersion" and field not in desc:
@@ -698,21 +749,67 @@ def check_desc(desc: dict, where: str, errors: list) -> None:
     if version is not None and floor is not None and floor > version:
         errors.append(f"{where}: compatVersion {desc.get('compatVersion')} is greater than version "
                       f"{desc.get('version')}, which describes no compatible version at all")
-    for dependency in desc.get("dependencies", []):
-        if not isinstance(dependency, dict):
-            errors.append(f"{where}: a dependency must be an object")
+    if "dependencies" in desc:
+        dependencies = desc["dependencies"]
+        if not isinstance(dependencies, list):
+            errors.append(f"{where}: dependencies must be an array")
+        else:
+            seen = set()
+            for dependency in dependencies:
+                if not isinstance(dependency, dict):
+                    errors.append(f"{where}: a dependency must be an object")
+                    continue
+                for key in dependency:
+                    if key not in ("id", "version"):
+                        errors.append(f"{where}: unknown dependency field {key!r}")
+                dependency_id = dependency.get("id")
+                if not is_package_id(dependency_id):
+                    errors.append(f"{where}: dependency id {dependency_id!r} is not a package id")
+                else:
+                    if dependency_id == package_id:
+                        errors.append(f"{where}: a package must not depend on itself")
+                    if dependency_id in seen:
+                        errors.append(
+                            f"{where}: dependencies contains a duplicate id: {dependency_id}")
+                    seen.add(dependency_id)
+                dependency_version = parse_version(dependency.get("version"))
+                if dependency_version is None:
+                    errors.append(f"{where}: dependency {dependency_id} version "
+                                  f"{dependency.get('version')!r} must be one to four dot separated "
+                                  f"decimal numbers without leading zeros")
+                elif not is_representable_version(dependency_version):
+                    errors.append(f"{where}: dependency {dependency_id} version is not "
+                                  f"representable: every component must fit a 32-bit signed integer "
+                                  f"(at most {INT_MAX})")
+
+
+def check_import_dependencies(desc: dict, declaration: dict, where: str,
+                              errors: list) -> None:
+    """Checks that every non-local import ref names a package id declared in dependencies.
+
+    Mirrors the loader check that rejects a module import whose package id is absent from the
+    package dependencies. Local refs (`:category/id`) carry no package id and are exempt.
+    """
+    declared = set()
+    dependencies = desc.get("dependencies")
+    if isinstance(dependencies, list):
+        for dependency in dependencies:
+            if isinstance(dependency, dict) and isinstance(dependency.get("id"), str):
+                declared.add(dependency["id"])
+    imports = declaration.get("imports")
+    if not isinstance(imports, list):
+        return
+    for item in imports:
+        if not isinstance(item, dict):
             continue
-        if not is_package_id(dependency.get("id")):
-            errors.append(f"{where}: dependency id {dependency.get('id')!r} is not a package id")
-        dependency_version = parse_version(dependency.get("version"))
-        if dependency_version is None:
-            errors.append(f"{where}: dependency {dependency.get('id')} version "
-                          f"{dependency.get('version')!r} must be one to four dot separated "
-                          f"decimal numbers without leading zeros")
-        elif not is_representable_version(dependency_version):
-            errors.append(f"{where}: dependency {dependency.get('id')} version is not "
-                          f"representable: every component must fit a 32-bit signed integer "
-                          f"(at most {INT_MAX})")
+        ref = item.get("ref")
+        parts = split_ref(ref)
+        if parts is None or not parts[0]:
+            continue
+        package_id = parts[0]
+        if package_id not in declared:
+            errors.append(f"{where}: module import references an undeclared dependency: {ref} "
+                          f"names {package_id!r}, which is absent from dependencies")
 
 
 def lint_package(directory: Path, warnings: list, packages: PackageSet = None) -> None:
@@ -841,22 +938,17 @@ def lint_package(directory: Path, warnings: list, packages: PackageSet = None) -
 
 
 def check_dependencies(packages: list, errors: list, warnings: list) -> None:
-    """Requires every dependency to name the compatibility floor of its target instead of the
-    target's current version.
+    """Checks dependency targets against the candidate intervals of their target packages.
 
-    The loader satisfies a dependency from the closed interval [compatVersion, version] of a
-    candidate. The floor is therefore the widest requirement that is always satisfied, and any other
-    version narrows the requirement without benefit. A violation causes one of two failures, both
-    undetected until the next repackaging:
+    The loader satisfies a dependency from a candidate whose closed interval [compatVersion,
+    version] contains the dependency target. A dependency whose target falls outside every
+    candidate interval cannot resolve, and the lint rejects it before publication. When several
+    candidate directories share one package id, every candidate is kept and the check passes if at
+    least one interval contains the target.
 
-      - a package whose compatVersion equals its version declares no compatibility with earlier
-        revisions, so every published consumer fails to resolve once a new revision is installed;
-      - a consumer that names the current version of its target instead of the floor requires a
-        version that a later downgrade or a partial installation no longer provides.
-
-    The rule is reported as an error instead of a warning because, since A69, no other mechanism
-    exists: the floor alone prevents a routine repackaging from causing every published voicebank
-    to fail to load.
+    A package whose compatVersion equals its version declares a single-point interval. That is
+    correct only for a first release whose fourth version component is 0, so the lint warns about a
+    single-point interval at a nonzero packaging revision.
     """
     # check_desc already reports ids and versions that the loader rejects, including
     # unrepresentable version components. A package with such an id or version is excluded from
@@ -864,41 +956,59 @@ def check_dependencies(packages: list, errors: list, warnings: list) -> None:
     known = {}
     for directory in packages:
         desc = load_json(directory / "desc.json")
-        version = desc.get("version")
-        compat = desc.get("compatVersion", version)
-        if (not is_package_id(desc.get("id"))
-                or not is_representable_version(parse_version(version))
-                or not is_representable_version(parse_version(compat))):
+        package_id = desc.get("id")
+        version_text = desc.get("version")
+        compat_text = desc.get("compatVersion", version_text)
+        version = parse_version(version_text)
+        compat = parse_version(compat_text)
+        if (not is_package_id(package_id)
+                or not is_representable_version(version)
+                or not is_representable_version(compat)):
             continue
-        known[desc["id"]] = (version, compat)
+        known.setdefault(package_id, []).append((compat_text, version_text, compat, version))
 
     for directory in packages:
         desc = load_json(directory / "desc.json")
-        if desc.get("id") not in known:
-            continue
-        version, compat = known[desc["id"]]
+        package_id = desc.get("id")
+        version_text = desc.get("version")
+        compat_text = desc.get("compatVersion", version_text)
+        version = parse_version(version_text)
+        compat = parse_version(compat_text)
         # A floor equal to the version is correct only for a first release, whose fourth version
         # component is 0.
-        if parse_version(compat) == parse_version(version) and parse_version(version)[3] != 0:
+        if (is_package_id(package_id) and is_representable_version(version)
+                and is_representable_version(compat)
+                and version == compat and version[3] != 0):
             warnings.append(
-                f"{desc['id']}: compatVersion equals version ({version}), which declares this "
-                f"package incompatible with every earlier revision. A packaging revision changes "
-                f"none of the public surfaces that would require raising the floor")
+                f"{package_id}: compatVersion equals version ({version_text}), which declares "
+                f"this package incompatible with every earlier revision. A packaging revision "
+                f"changes none of the public surfaces that would require raising the floor")
 
-        for dependency in desc.get("dependencies", []):
+        dependencies = desc.get("dependencies")
+        if not isinstance(dependencies, list):
+            continue
+        for dependency in dependencies:
             if not isinstance(dependency, dict):
                 continue
-            target = known.get(dependency.get("id"))
-            if target is None:
+            dependency_id = dependency.get("id")
+            if not is_package_id(dependency_id):
+                continue
+            candidates = known.get(dependency_id)
+            if not candidates:
                 continue  # target not among the given packages; not checked
-            target_floor = target[1]
-            requested = parse_version(dependency.get("version"))
-            if requested is not None and requested != parse_version(target_floor):
-                errors.append(
-                    f"{desc['id']}: depends on {dependency['id']} {dependency['version']}, but "
-                    f"that package's compatibility floor is {target_floor}. A dependency must name "
-                    f"the floor, because the floor is the widest requirement and the only version "
-                    f"that later revisions still satisfy")
+            requested_text = dependency.get("version")
+            requested = parse_version(requested_text)
+            if not is_representable_version(requested):
+                continue
+            if any(compat <= requested <= version for _, _, compat, version in candidates):
+                continue
+            intervals = ", ".join(f"[{compat_text}, {version_text}]"
+                                  for compat_text, version_text, _, _ in candidates)
+            errors.append(
+                f"{package_id}: depends on {dependency_id} {requested_text}, but no candidate "
+                f"of {dependency_id} covers that version; the candidate intervals are "
+                f"{intervals}. A dependency must target a version within [compatVersion, version] "
+                f"of at least one candidate")
 
 
 def model_phoneme_tables(directory: Path) -> list:
@@ -977,6 +1087,7 @@ def check_package(directory: Path, schemas: Schemas, grammar: IdentityGrammar,
             key = (declaration.get("interface"), declaration.get("level"))
             prefix = CONTRACTS.get(key)
             where = f"{desc['id']}:{entry['id']}"
+            check_import_dependencies(desc, declaration, where, errors)
             if key in ((ROLE_INTERFACES[ROLE_G2P], 1), (ROLE_INTERFACES[ROLE_S2P], 1)):
                 exports = declaration.get("exports", {})
                 if not isinstance(exports, dict) or not exports.get("languages"):

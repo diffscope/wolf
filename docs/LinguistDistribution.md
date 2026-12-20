@@ -38,7 +38,7 @@ spec 2.4 §文件结构 把可分发单位定为以 `dspk` 为扩展名的单文
 
 ### 2.3 命名与版本
 
-- **归档名**：包 ID 中的 `/` 换成 `-`，再接 `-<version>.zip`，例如 `wolf-lang-cmn-1.0.0.0.zip`。
+- **归档名**：包 ID 中的 `/` 换成 `-`，再接 `-<规范化四段版本>.zip`，例如 `wolf-lang-cmn-1.0.0.1.zip`。
 - **解包目录名**：包 ID 中 `/` 换成 `-` 的形式，不含版本号，例如 `wolf-lang-cmn`。
 - **包版本**：四段（spec 2.4 §版本）。前三段标识源资源，第四段是打包修订号，取值规则见「第四位版本号：打包修订号」。
 - **bundleVersion**：一次 release 的快照版本，只标记快照，不参与任何包的版本求解。
@@ -96,13 +96,13 @@ python3 scripts/convert-g2p-packages.py \
 
 ### 3.2 第四位版本号：打包修订号
 
-包的第四段是**本管线对该资源的打包次序**（A53）。`scripts/convert-g2p-packages.py` 的 `PACKAGING_REVISION`（当前值为 5）记录该管线的输出次序，兼容下沿由同一组版本辅助函数按修订号 0 得出。
+包的第四段是**本管线对该资源的打包次序**（A53）。`scripts/convert-g2p-packages.py` 的 `PACKAGING_REVISION`（当前值为 1）记录该管线的输出次序，`PACKAGE_VERSION` 由 `RELEASE_BASELINE` 与它推导（`four_part(RELEASE_BASELINE, PACKAGING_REVISION)`），兼容下沿由同一组版本辅助函数按修订号 0 得出。
 
 **管线对同一输入产出不同结果时必须抬升该位。** 判据不只覆盖声明的形状，也覆盖链对同一歌词的产出（A83）。否则两个内容不同的包使用同一版本，而 spec 2.4 §版本 要求同一身份的内容相同，消费方拿到哪一个取决于下载到的是哪一个。
 
-本发布做了一次性基线重置：所有包取 `1.0.0.0`，`compatVersion` 同值（`RELEASE_BASELINE`，A82）。因此当前区间是单点，第四段暂不体现打包修订号。同一源资源再次重建时第四段照常递增，例如变为 `1.0.0.1`，`compatVersion` 回到修订号下沿，区间从下沿重新变宽。手工编写的 `wolf/lang-zxx` 同为 `1.0.0.0`。
+基线重置把全部包一次性取为 `1.0.0.0`，`compatVersion` 同值（`RELEASE_BASELINE`，A82）。重置之后第四段从 1 重新计数，当前 `PACKAGING_REVISION` 为 1，`PACKAGE_VERSION` 推导为 `1.0.0.1`，各包的 `compatVersion` 为 `1.0.0.0`。当前发布为 `1.0.0.1`，区间为 `[1.0.0.0, 1.0.0.1]`，不再是单点。手工编写的 `wolf/lang-zxx` 同为 `1.0.0.1`。
 
-下一次重建把转换包与 `wolf/lang-zxx` 一并抬到 `1.0.0.1`，`compatVersion` 保持 `1.0.0.0`。`wolf/lang-zxx` 本次抬升同时把 `defaultLyric` 纳入已发布归档，避免与旧 `1.0.0.0` 归档同版本不同内容。
+后续只抬 `PACKAGING_REVISION`，`desc.json` 中的 `version` 与归档名就会一起改变，不需要另改版本常量。`wolf/lang-zxx` 的版本在夹具表中手工维护。
 
 **vcpkg 的 `port-version` 与打包修订号是两个轴。** `port-version` 记录端口配方在同一个上游版本下的修正，打包修订号记录归档内容的产出次序。换一次 release 抬升 `wolf-lang-packages` 的 `version-string`（等于 bundleVersion），只改端口配方才抬升它的 `port-version`。三个端口当前的 `port-version` 分别是 `synthrt-main` 为 11、`wolf-lang-packages` 为 1、`cpp-pinyin2` 为 1。
 
@@ -110,11 +110,11 @@ python3 scripts/convert-g2p-packages.py \
 
 两类包的 `compatVersion` 取法一致，都是**修订号下沿**（A68）。后端包（`g2p-multi`、`g2p-pinyin`）与语言包都取修订 0：修订之间变化的是打包，依赖方绑定的模块 ref 与契约不变，而 spec 2.4 §版本 只在六项公开表面被破坏时才要求抬升 `compatVersion`。
 
-**依赖方指向区间下界**，即目标包的 `compatVersion`。这是最宽松且始终能被满足的目标点。
+**依赖目标可以指向目标包区间内的任意版本**（A85）。`dependencies[].version` 写消费方实际要求的最低语义版本，只要它落在目标某个候选包的闭区间 `[compatVersion, version]` 内，加载器就能满足该依赖：目标包提供 `compatVersion` 到 `version` 的兼容承诺，依赖目标取区间下界（`compatVersion`）是最宽松的写法，取更高修订则要求目标至少具备该修订的内容。钉修订的用途是让消费方明确要求某个打包修订引入的产出修复（A83），同时仍允许提供方在区间内继续发布后续修订。只有提供方抬升 `compatVersion` 超过旧目标（破坏性更新）时，旧目标才失配，此时按「宿主的更新义务」并存安装旧版本。
 
-该规则由 lint 强制执行：`scripts/check-declarations.py` 在目标包同属本次检查的包集合时，检查每个 `dependencies[].version` 是否等于目标包声明的 `compatVersion`，不等即报告**错误**而非警告，发布脚本据此拒绝打包。目标不在同一集合内时该检查跳过，因为无法在不猜测的前提下核对。A69 已否决运行期能力晚绑定，这项检查是约束的唯一机制。
+该规则由 lint 强制执行：`scripts/check-declarations.py` 在目标包同属本次检查的包集合时，检查每个 `dependencies[].version` 是否落入至少一个同 id 候选包的 `[compatVersion, version]` 内，不落入即报告**错误**并列出各候选区间，发布脚本据此拒绝打包。多版本输入下按候选集合判断，不按 id 覆盖。跨包 `imports[].ref` 也按引用方声明的目标版本在该集合中解析，先筛出区间覆盖目标的候选，再取最高版本，与加载器一致。引用方未在 `dependencies` 中声明该包 id 时，lint 报告未声明依赖错误。目标不在同一集合内时该检查跳过，因为无法在不猜测的前提下核对。A69 已否决运行期能力晚绑定，这项检查是约束的唯一机制。
 
-回归必须使用「旧依赖方与新包」的组合：`wolf/test-compat-consumer` 钉 `1.0.0.2`，由 `version` 为 `1.0.0.3`、`compatVersion` 为 `1.0.0.0` 的 `wolf/test-compat-provider` 供给。夹具与包一起重新生成时，这类失效不会出现。
+回归必须使用「旧依赖方与新包」的组合：`wolf/test-compat-consumer` 钉 `1.0.0.2`，由 `version` 为 `1.0.0.3`、`compatVersion` 为 `1.0.0.0` 的 `wolf/test-compat-provider` 供给，lint 通过。`wolf/test-compat-consumer-too-new` 钉 `1.0.0.4`，超出 provider 的 `version`，lint 与加载器都拒绝。夹具与包一起重新生成时，这类失效不会出现。
 
 ### 3.4 wolf 的发布规则
 
@@ -142,10 +142,10 @@ python3 scripts/convert-g2p-packages.py \
 - **`manifest.json`** 由 `scripts/make-lang-release.py` 写出，供编辑器插件管理器等下载方使用。字段为 `bundleVersion`、`packages`，以及仅在使用 `--exclude` 时出现的 `excluded`。`packages` 的每个条目含 `id`、`file`、`sha512`、`version`、`compatVersion`、`directory`、`size`（字节）与 `breaking`（脚本一律写 `false`）。
 
 ```json
-{ "bundleVersion": "1.0.0.0",
+{ "bundleVersion": "1.0.0.1",
   "packages": [
-    { "id": "wolf/lang-cmn", "file": "wolf-lang-cmn-1.0.0.0.zip", "sha512": "…",
-      "version": "1.0.0.0", "compatVersion": "1.0.0.0", "directory": "wolf-lang-cmn",
+    { "id": "wolf/lang-cmn", "file": "wolf-lang-cmn-1.0.0.1.zip", "sha512": "…",
+      "version": "1.0.0.1", "compatVersion": "1.0.0.0", "directory": "wolf-lang-cmn",
       "size": …, "breaking": false } ] }
 ```
 
@@ -181,7 +181,7 @@ python3 scripts/convert-g2p-packages.py \
 指定 `--port` 时，脚本在改写 `assets.cmake` 前执行两项检查。
 
 - bundleVersion 未变而归档内容或归档集合有变化时拒绝改写。release tag 由 bundleVersion 推导，沿用旧版本号会使端口指向不存在的 release。
-- bundleVersion 已变，但某个归档在上一发布已用过的文件名下内容改变时拒绝改写。vcpkg 按文件名缓存下载，已下载旧归档的消费方会遇到哈希不匹配，因此必须抬升该包的版本。
+- bundleVersion 已变，但某个归档在上一发布已用过的文件名下内容改变时拒绝改写。归档名由包 id 与规范化四段版本组成，同身份即同一文件名。vcpkg 按文件名缓存下载，已下载旧归档的消费方会遇到哈希不匹配，因此必须抬升该包的版本。
 
 `assets.cmake`、`version-string` 与 `features` 是**生成物**，不手工编辑，与共享 overlay 中 `ffmpeg-builds` 的 `update-assets.ps1` 约定相同。它们入库但只有几十行文件名与 SHA512 文本，与 A28 所禁止入库的大体积资源性质不同，同仓存放使端口与对应的 release 由同一个提交固定。`scripts/check-release-assets.py` 离线比对这些副本是否一致，缺失的副本报告为跳过而不报告为通过。
 
@@ -193,7 +193,7 @@ python3 scripts/convert-g2p-packages.py \
 
 归档成员的时间戳、`create_system` 与 `external_attr` 固定为同一取值，同一目录树在不同时区和不同操作系统上打出的归档字节相同，SHA512 也相同。
 
-打包前脚本还做两件事。一是拒绝 `--out` 包含任何源目录的参数组合，因为 `--out` 与 `--converted` 指向同一目录时会连源目录一并删除。二是先运行 `scripts/check-declarations.py`，检查失败即拒绝打包，`--skip-checks` 可跳过该检查。
+打包前脚本还做下列检查。拒绝 `--out` 包含任何源目录的参数组合，因为 `--out` 与 `--converted` 指向同一目录时会连源目录一并删除。按 `(id, 规范化版本)` 与 suite 拒绝重复包，重复包 id、同身份不同拼写与重复 suite 都在写归档前失败。计算依赖闭包，打包集合中任何声明的依赖不在集合内（包括被 `--exclude` 排除的包）就失败，端口 `features` 因此不会静默忽略依赖。脚本同时运行 `scripts/check-declarations.py`，检查失败即拒绝打包，`--skip-checks` 可跳过该检查。
 
 ## 5. vcpkg 端口拓扑
 
@@ -240,7 +240,7 @@ wolf 与 synthrt 共用 `stdware/vcpkg-overlay`。该 overlay 不是子模块，
 
 该端口沿用共享 overlay 中 `ffmpeg-builds` 的既有结构（`assets.cmake`、`portfile.cmake`、`<port>-config.cmake.in`、`usage` 与生成脚本），不引入新模式。
 
-- `vcpkg.json` 的 `version-string` 等于 bundleVersion，当前为 `1.0.0.0`，`port-version` 为 `1`。该端口不编译源码，`supports` 为 `!uwp`，portfile 启用 `VCPKG_POLICY_EMPTY_PACKAGE`。
+- `vcpkg.json` 的 `version-string` 等于 bundleVersion，当前为 `1.0.0.1`，`port-version` 为 `1`。该端口不编译源码，`supports` 为 `!uwp`，portfile 启用 `VCPKG_POLICY_EMPTY_PACKAGE`。
 - **feature 与套件一一对应**：`cmn`、`deu`、`eng`、`fil`、`fra`、`ita`、`jpn`、`kor`、`por`、`rus`、`spa`、`yue`、`zxx` 十三个语言，另加两个后端 `multi` 与 `pinyin`。依赖后端的语言 feature 声明对本端口的自依赖，写法与 `ffmpeg-builds` 的 feature 互依相同：`cmn` 与 `yue` 依赖 `pinyin`，`deu`、`eng`、`fil`、`fra`、`ita`、`kor`、`por`、`rus`、`spa` 依赖 `multi`，`jpn` 与 `zxx` 无依赖。`features` 块由发布脚本按所打的包生成，依赖取自该包 `desc.json` 的 `dependencies`，已有 feature 的描述保留，因此 `features` 与 `assets.cmake` 的 `WOLF_LANG_PACKAGES_SUITES` 始终一致。
 - **`default-features` 为 `cmn`、`jpn`、`yue`、`zxx`**，经依赖附带 `pinyin`，**不含 `multi`**。缺省安装因此是 `cmn`、`jpn`、`yue`、`zxx` 四个语言包加 `pinyin` 后端，模型后端 `g2p-multi` 及其依赖它的九个语言都不下载。该列表由人工维护，发布脚本只从中删除已不存在的 feature。
 - `assets.cmake`（每个套件的归档文件名、SHA512 与解包目录）是生成物，由发布脚本在写出 `manifest.json` 的同一次运行中依据同一组包记录生成。
@@ -287,7 +287,7 @@ Linux 侧启用 `lang-packages`、`multi` 与 `eng`，因此它实际检验端�
 
 步骤依次为：按 `scripts/vcpkg-sources.json` 检出 vcpkg 与 overlay 并安装依赖（`stdware/dev-scripts` 的 `vcpkg-workspace` action）、生成夹具包、配置并传入 `WOLF_TEST_FIXTURES_SOURCE`、构建、运行 lint 单元测试（`python3 -m unittest discover -s scripts`）、对随仓发布的 `wolf-lang-zxx` 与钉住的声库快照运行 `check-declarations.py`、运行 `check-release-assets.py`、运行 CTest、安装 wolf 并针对安装包构建与运行 `.github/consumer`。
 
-其中一步只在 Linux 执行：对安装树里的发布跑 `check-declarations.py`。兼容下沿规则只在快照与它所点名的包同时给出时才检查，依赖目标缺席时该检查跳过而不报错。
+其中一步只在 Linux 执行：对安装树里的发布跑 `check-declarations.py`。依赖目标区间规则只在快照与它所点名的包同时给出时才检查，依赖目标缺席时该检查跳过而不报错。
 
 ### 6.4 wolf 的安装内容
 

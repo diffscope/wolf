@@ -21,7 +21,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-from declarations import load_json
+from declarations import canonical_version, is_package_id, load_json
 
 
 def sha512(path: Path) -> str:
@@ -154,7 +154,38 @@ def unpack_and_compare(archives: list, sources: dict, destination: Path) -> list
 
 def read_identity(directory: Path) -> tuple[str, str]:
     desc = load_json(directory / "desc.json")
-    return desc["id"], desc["version"]
+    package_id = desc.get("id")
+    if not is_package_id(package_id):
+        raise ValueError(f"id {package_id!r} is not a package id")
+    version = canonical_version(desc.get("version"))
+    if version is None:
+        raise ValueError(f"version {desc.get('version')!r} is not a valid version")
+    return package_id, version
+
+
+def archive_name(package_id: str, version: str) -> str:
+    """Returns the archive file name for a package identity.
+
+    The version is the canonical four-component spelling, so 1.0.0 and 1.0.0.0 name the same
+    archive and cannot be published as two different packages.
+    """
+    return f"{package_id.replace('/', '-')}-{version}.zip"
+
+
+def canonical_asset_key(name: str) -> str:
+    """Returns an archive file name with its version rewritten in canonical form.
+
+    A published archive name embeds the package id and version. Normalizing the version suffix
+    lets the port check compare identities when an older release spelled the version with fewer
+    than four components.
+    """
+    match = re.match(r"(.+)-(\d+(?:\.\d+){0,3})\.zip$", name)
+    if not match:
+        return name
+    version = canonical_version(match.group(2))
+    if version is None:
+        return name
+    return f"{match.group(1)}-{version}.zip"
 
 
 def suite_of(package_id: str) -> str:
@@ -186,8 +217,20 @@ def port_features(packages: list, sources: dict, previous: dict) -> dict:
     for package in packages:
         suite = packaged[package["id"]]
         desc = load_json(sources[package["id"]] / "desc.json")
-        needs = sorted({packaged[dependency["id"]] for dependency in desc.get("dependencies", [])
-                        if dependency["id"] in packaged})
+        dependencies = desc.get("dependencies", [])
+        if not isinstance(dependencies, list):
+            raise ValueError(f"{package['id']}: dependencies must be an array")
+        dependency_ids = []
+        for dependency in dependencies:
+            if not isinstance(dependency, dict) or not isinstance(dependency.get("id"), str):
+                raise ValueError(f"{package['id']}: a dependency has no valid id")
+            dependency_ids.append(dependency["id"])
+        missing = sorted({dependency_id for dependency_id in dependency_ids
+                          if dependency_id not in packaged})
+        if missing:
+            raise ValueError(
+                f"{package['id']} depends on packages that are not packaged: {', '.join(missing)}")
+        needs = sorted({packaged[dependency_id] for dependency_id in dependency_ids})
         kept = previous.get(suite, {}).get("description")
         if kept is None:
             kept = (f"Shared G2P backend {suite}" if package["id"].split("/")[-1].startswith("g2p-")
@@ -201,6 +244,88 @@ def port_features(packages: list, sources: dict, previous: dict) -> dict:
             }]
         features[suite] = feature
     return dict(sorted(features.items()))
+
+
+def collect_packages(sources: list, excluded_ids: set) -> tuple[list, list, list]:
+    """Returns the packaged records, the excluded package ids and the problems found.
+
+    Rejecting duplicate package ids, duplicate (id, canonical version) identities and duplicate
+    suites keeps archive names, manifest entries and port asset keys unambiguous.
+    """
+    records, excluded, problems = [], [], []
+    seen_ids, seen_suites = {}, {}
+    for source in sources:
+        try:
+            package_id, version = read_identity(source)
+            desc = load_json(source / "desc.json")
+        except (OSError, ValueError) as error:
+            problems.append(f"{source.name}: {error}")
+            continue
+        if package_id in excluded_ids:
+            excluded.append(package_id)
+            continue
+        compat = canonical_version(desc.get("compatVersion", version))
+        if compat is None:
+            problems.append(
+                f"{source.name}: compatVersion {desc.get('compatVersion')!r} is not a valid "
+                f"version")
+            continue
+        suite = suite_of(package_id)
+        first = seen_ids.get(package_id)
+        if first is not None:
+            if first["version"] == version:
+                problems.append(
+                    f"duplicate package identity {package_id} {version}: {first['directory']} "
+                    f"and {source.name}")
+            else:
+                problems.append(
+                    f"duplicate package id {package_id}: {first['directory']} "
+                    f"({first['version']}) and {source.name} ({version})")
+            continue
+        owner = seen_suites.get(suite)
+        if owner is not None:
+            problems.append(f"duplicate suite {suite}: {owner['id']} and {package_id}")
+            continue
+        record = {
+            "id": package_id,
+            "version": version,
+            "compatVersion": compat,
+            "directory": source.name,
+            "suite": suite,
+            "source": source,
+        }
+        seen_ids[package_id] = record
+        seen_suites[suite] = record
+        records.append(record)
+    return records, excluded, problems
+
+
+def dependency_problems(records: list, excluded_ids: set) -> list:
+    """Returns why the packaged set is not closed under declared dependencies."""
+    packaged = {record["id"] for record in records}
+    problems = []
+    for record in records:
+        desc = load_json(record["source"] / "desc.json")
+        dependencies = desc.get("dependencies", [])
+        if not isinstance(dependencies, list):
+            problems.append(f"{record['id']}: dependencies must be an array")
+            continue
+        for dependency in dependencies:
+            if not isinstance(dependency, dict) or not isinstance(dependency.get("id"), str):
+                problems.append(f"{record['id']}: a dependency has no valid id")
+                continue
+            dependency_id = dependency["id"]
+            if dependency_id in packaged:
+                continue
+            if dependency_id in excluded_ids:
+                problems.append(
+                    f"{record['id']} depends on {dependency_id}, which is excluded by --exclude. "
+                    f"Every dependency must be packaged.")
+            else:
+                problems.append(
+                    f"{record['id']} depends on {dependency_id}, which is not in the packaged "
+                    f"set. Every dependency must be packaged.")
+    return problems
 
 
 def main(argv=None) -> int:
@@ -245,27 +370,39 @@ def main(argv=None) -> int:
                   "above", file=sys.stderr)
             return 1
 
+    excluded_ids = set(args.exclude)
+    records, excluded, problems = collect_packages(sources, excluded_ids)
+    if problems:
+        print("packaging aborted: the package set cannot be packaged", file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+    problems = dependency_problems(records, excluded_ids)
+    if problems:
+        print("packaging aborted: the dependency closure of the packaged set is incomplete",
+              file=sys.stderr)
+        for problem in problems:
+            print(f"  {problem}", file=sys.stderr)
+        return 1
+
     if args.out.exists():
         shutil.rmtree(args.out)
     args.out.mkdir(parents=True)
 
-    packages, excluded, by_id = [], [], {}
-    for source in sources:
-        package_id, version = read_identity(source)
-        if package_id in args.exclude:
-            excluded.append(package_id)
-            continue
-        name = f"{package_id.replace('/', '-')}-{version}.zip"
+    packages, by_id = [], {}
+    for record in records:
+        source = record["source"]
+        name = archive_name(record["id"], record["version"])
         target = args.out / name
         archive(source, target)
-        by_id[package_id] = source
+        by_id[record["id"]] = source
         packages.append({
-            "id": package_id,
+            "id": record["id"],
             "file": name,
             "sha512": sha512(target),
-            "version": version,
-            "compatVersion": load_json(source / "desc.json").get("compatVersion", version),
-            "directory": source.name,
+            "version": record["version"],
+            "compatVersion": record["compatVersion"],
+            "directory": record["directory"],
             "size": target.stat().st_size,
             "breaking": False,
         })
@@ -298,14 +435,17 @@ def main(argv=None) -> int:
         if previous.is_file():
             text = previous.read_text(encoding="utf-8")
             was = re.search(r'set\(WOLF_LANG_PACKAGES_BUNDLE_VERSION "([^"]*)"\)', text)
-            known = dict(re.findall(r'set\(WOLF_LANG_\w+_FILE "([^"]*)"\)\s*\n'
-                                    r'set\(WOLF_LANG_\w+_SHA512 "([^"]*)"\)', text))
-            # The archive file name contains the package version, and vcpkg caches downloads by
-            # file name. An archive whose content changes under a file name that a previous release
-            # already published is therefore rejected even under a new bundle version. A consumer
-            # that downloaded the earlier archive keeps a cached file of that name, and vcpkg
-            # reports a hash mismatch instead of downloading the new archive. The package version
-            # must be raised instead.
+            known = {
+                canonical_asset_key(name): digest
+                for name, digest in re.findall(
+                    r'set\(WOLF_LANG_\w+_FILE "([^"]*)"\)\s*\n'
+                    r'set\(WOLF_LANG_\w+_SHA512 "([^"]*)"\)', text)}
+            # The archive file name contains the package id and canonical version, so it names the
+            # package identity. vcpkg caches downloads by file name. An archive whose content
+            # changes under a file name that a previous release already published is therefore
+            # rejected even under a new bundle version. A consumer that downloaded the earlier
+            # archive keeps a cached file of that name, and vcpkg reports a hash mismatch instead of
+            # downloading the new archive. The package version must be raised instead.
             reused = [p["file"] for p in packages
                       if p["file"] in known and known[p["file"]] != p["sha512"]]
             if was and was.group(1) != args.bundle_version and reused:

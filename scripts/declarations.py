@@ -1,8 +1,9 @@
 """Definitions shared by the scripts that read or write package declarations.
 
 Each name here mirrors a definition in the C++ sources, which are the single source of truth for
-the loader. The comment beside each definition names the C++ definition it copies, so that a change
-on the C++ side is repeated in exactly one place.
+the loader, except canonical_version, which is derived from parse_version. The comment beside each
+definition names the C++ definition it copies, so that a change on the C++ side is repeated in
+exactly one place.
 """
 
 import json
@@ -100,6 +101,19 @@ def parse_version(text):
             return None
     numbers = [int(part) for part in parts]
     return tuple((numbers + [0, 0, 0, 0])[:4])
+
+
+def canonical_version(text):
+    """Returns the version as four dot-separated components, or None if the loader rejects it.
+
+    The loader treats versions of different lengths with trailing components of zero as the same
+    identity. Callers that compare identities or derive archive names use this canonical form so
+    that spellings such as 1.0.0 and 1.0.0.0 cannot describe two different packages.
+    """
+    parsed = parse_version(text)
+    if parsed is None:
+        return None
+    return ".".join(str(component) for component in parsed)
 
 
 SEGMENT = re.compile(r"[A-Za-z0-9_-]+")

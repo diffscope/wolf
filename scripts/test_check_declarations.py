@@ -146,6 +146,23 @@ def chain_package(root: Path, name: str, configuration, exports=None) -> Path:
     return package
 
 
+def minimal_package(root: Path, name: str, package_id: str = None, version: str = "1.0.0.0",
+                    compat: str = None, dependencies=None) -> Path:
+    """Writes a package with only a desc.json and returns it."""
+    package = root / name
+    package.mkdir(parents=True)
+    desc = {
+        "$version": "1.0", "id": package_id or f"wolf/test-{name}",
+        "version": version, "runtimeLevel": 1,
+    }
+    if compat is not None:
+        desc["compatVersion"] = compat
+    if dependencies is not None:
+        desc["dependencies"] = dependencies
+    (package / "desc.json").write_text(json.dumps(desc))
+    return package
+
+
 def singer_package(root: Path, name: str, exports=None, imports=None) -> Path:
     """Writes a minimal package whose only declaration is a stub singer, and returns it.
 
@@ -192,7 +209,8 @@ def linguist_package(root: Path, name: str, exports) -> Path:
     return package
 
 
-def cross_package_linguist(root: Path, name: str, target: str, exports) -> Path:
+def cross_package_linguist(root: Path, name: str, target: str, exports,
+                           dependency_version="1.0.0.0") -> Path:
     """Writes a minimal linguist package whose G2P import points at another package.
 
     \a target is the package id of the G2P package, whose contribution is named g2p. The language
@@ -201,12 +219,16 @@ def cross_package_linguist(root: Path, name: str, target: str, exports) -> Path:
     """
     package = root / name
     (package / "linguists" / "x").mkdir(parents=True)
-    (package / "desc.json").write_text(json.dumps({
+    desc = {
         "$version": "1.0", "id": f"wolf/test-{name}", "version": "1.0.0.0",
         "runtimeLevel": 1,
         "contributions": {
             "linguist": [{"id": "eng-arpabet", "path": "./linguists/x/linguist.json"}],
-        }}))
+        },
+    }
+    if dependency_version is not None:
+        desc["dependencies"] = [{"id": target, "version": dependency_version}]
+    (package / "desc.json").write_text(json.dumps(desc))
     (package / "linguists" / "x" / "linguist.json").write_text(json.dumps({
         "interface": "org.openvpi.wolf.linguist.WolfLinguist", "level": 1, "variant": "wolf",
         "language": "eng", "scheme": "arpabet", "exports": exports,
@@ -275,6 +297,18 @@ class Lint(unittest.TestCase):
                 result = lint(package_path(name), *companions)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("error:", result.stdout)
+
+    def test_every_package_the_loader_accepts_passes_the_lint(self):
+        """Checks that the lint accepts every package the loader accepts."""
+        record = json.loads(VERDICTS.read_text(encoding="utf-8"))
+        self.assertTrue(record["accepted"])
+        for name in record["accepted"]:
+            if name in STRICTER_THAN_THE_LOADER:
+                # These packages are accepted by the loader but intentionally rejected by the lint.
+                continue
+            with self.subTest(package=name):
+                result = lint(package_path(name))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_every_test_package_has_a_recorded_verdict(self):
         record = json.loads(VERDICTS.read_text(encoding="utf-8"))
@@ -542,15 +576,129 @@ class Lint(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("unknown chain configuration key: thisKeyDoesNotExist", result.stdout)
 
-    def test_a_dependency_must_name_the_compatibility_floor(self):
-        # The loader rejects the first because no installed version satisfies it, and resolves the
-        # second to an older revision. The lint rejects both because neither names the floor of
-        # the provider.
-        for consumer in ("compat-consumer-too-new", "compat-consumer"):
-            with self.subTest(package=consumer):
-                result = lint(FIXTURES / consumer, FIXTURES / "compat-provider")
+    def test_a_dependency_target_must_fall_within_a_candidate_interval(self):
+        result = lint(FIXTURES / "compat-consumer", FIXTURES / "compat-provider")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("0 error(s)", result.stdout)
+        result = lint(FIXTURES / "compat-consumer-too-new", FIXTURES / "compat-provider")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1.0.0.4", result.stdout)
+        self.assertIn("[1.0.0.0, 1.0.0.3]", result.stdout)
+
+    def test_a_dependency_below_the_floor_is_rejected(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            provider = minimal_package(root, "floor-provider",
+                                       package_id="wolf/test-floor-provider",
+                                       version="1.0.0.3", compat="1.0.0.2")
+            consumer = minimal_package(
+                root, "floor-consumer", package_id="wolf/test-floor-consumer",
+                dependencies=[{"id": "wolf/test-floor-provider", "version": "1.0.0.1"}])
+            result = lint(consumer, provider)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("depends on wolf/test-floor-provider 1.0.0.1", result.stdout)
+            self.assertIn("[1.0.0.2, 1.0.0.3]", result.stdout)
+
+    def test_a_dependency_passes_if_any_candidate_interval_covers_it(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            old = minimal_package(root, "multi-old", package_id="wolf/test-multi-floor",
+                                  version="1.0.0.1", compat="1.0.0.0")
+            new = minimal_package(root, "multi-new", package_id="wolf/test-multi-floor",
+                                  version="1.0.0.3", compat="1.0.0.2")
+            consumer = minimal_package(
+                root, "multi-consumer", package_id="wolf/test-multi-consumer",
+                dependencies=[{"id": "wolf/test-multi-floor", "version": "1.0.0.1"}])
+            result = lint(consumer, old, new)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("0 error(s)", result.stdout)
+            self.assertIn("0 warning(s)", result.stdout)
+
+    def test_cross_package_refs_follow_the_declared_dependency(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            bounded = {"formatVersion": 1, "steps": [
+                {"step": "fallback",
+                 "params": {"useOriginal": False, "defaultPronunciation": "a"}}]}
+            unbounded = {"formatVersion": 1, "steps": [
+                {"step": "fallback", "params": {"useOriginal": True}}]}
+            with self.subTest(case="undeclared"):
+                chain = chain_package(root, "undeclared-target", bounded)
+                target = json.loads((chain / "desc.json").read_text(encoding="utf-8"))["id"]
+                linguist = cross_package_linguist(root, "undeclared-linguist", target,
+                                                  {"phonemes": []}, dependency_version=None)
+                result = lint(chain, linguist)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("compatibility floor", result.stdout)
+                self.assertIn("module import references an undeclared dependency", result.stdout)
+            old = chain_package(root, "target-old", bounded)
+            new = chain_package(root, "target-new", unbounded)
+            package_id = json.loads((old / "desc.json").read_text(encoding="utf-8"))["id"]
+            for package, version, compat in ((old, "1.0.0.1", "1.0.0.0"),
+                                             (new, "1.0.0.3", "1.0.0.2")):
+                desc = json.loads((package / "desc.json").read_text(encoding="utf-8"))
+                desc["id"] = package_id
+                desc["version"] = version
+                desc["compatVersion"] = compat
+                (package / "desc.json").write_text(json.dumps(desc))
+            with self.subTest(case="interval-selects-candidate"):
+                linguist = cross_package_linguist(root, "interval-old-linguist", package_id,
+                                                  {"phonemes": []},
+                                                  dependency_version="1.0.0.1")
+                result = lint(old, new, linguist)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("cannot be complete; declare openSet", result.stdout)
+                linguist = cross_package_linguist(root, "interval-new-linguist", package_id,
+                                                  {"phonemes": []},
+                                                  dependency_version="1.0.0.2")
+                result = lint(old, new, linguist)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("cannot be complete; declare openSet", result.stdout)
+                self.assertEqual(result.stdout.count("warning:"), 1,
+                                 result.stdout + result.stderr)
+            low = chain_package(root, "highest-low", bounded)
+            high = chain_package(root, "highest-high", unbounded)
+            highest_id = json.loads((low / "desc.json").read_text(encoding="utf-8"))["id"]
+            for package, version in ((low, "1.0.0.1"), (high, "1.0.0.2")):
+                desc = json.loads((package / "desc.json").read_text(encoding="utf-8"))
+                desc["id"] = highest_id
+                desc["version"] = version
+                desc["compatVersion"] = "1.0.0.0"
+                (package / "desc.json").write_text(json.dumps(desc))
+            with self.subTest(case="highest-version-wins"):
+                linguist = cross_package_linguist(root, "highest-linguist", highest_id,
+                                                  {"phonemes": []},
+                                                  dependency_version="1.0.0.0")
+                result = lint(high, low, linguist)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("cannot be complete; declare openSet", result.stdout)
+                self.assertEqual(result.stdout.count("warning:"), 1,
+                                 result.stdout + result.stderr)
+
+    def test_dependency_declarations_follow_the_loader(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cases = [
+                ("not-array", "wolf/test-dep-not-array",
+                 {"id": "wolf/other", "version": "1.0.0.0"},
+                 "dependencies must be an array"),
+                ("unknown-field", "wolf/test-dep-unknown-field",
+                 [{"id": "wolf/other", "version": "1.0.0.0", "extra": True}],
+                 "unknown dependency field 'extra'"),
+                ("duplicate-id", "wolf/test-dep-duplicate-id",
+                 [{"id": "wolf/other", "version": "1.0.0.0"},
+                  {"id": "wolf/other", "version": "1.0.0.1"}],
+                 "dependencies contains a duplicate id"),
+                ("self-dependency", "wolf/test-dep-self",
+                 [{"id": "wolf/test-dep-self", "version": "1.0.0.0"}],
+                 "a package must not depend on itself"),
+            ]
+            for name, package_id, dependencies, expected in cases:
+                with self.subTest(case=name):
+                    package = minimal_package(root, name, package_id=package_id,
+                                              dependencies=dependencies)
+                    result = lint(package)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stdout)
 
     def test_an_unknown_role_is_an_error(self):
         with tempfile.TemporaryDirectory() as scratch:

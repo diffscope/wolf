@@ -134,54 +134,39 @@ PINYIN_REF = "wolf/g2p-pinyin:inference/pinyin"
 # changed reading is compatible by the letter of the specification and would otherwise go unnoticed.
 # Otherwise two different packages would carry the same version, and a consumer targeting that
 # version would receive whichever package it downloaded.
-# Revision 2 adds openSet to the emitted declarations (C1). An added optional field with a
-# default does not break consumers, so the compatibility floor is unchanged.
-# Revision 3 lowers the compatVersion of the language packages to the revision 0 floor, which the
-# backends already used. Nothing else changes, and the change is compatible in both directions: a
-# consumer targeting revision 2 remains inside the new interval, and a consumer targeting the floor
-# is served by every later revision instead of by exactly one.
-# Revision 4 adds the katakana spelling of the kana keys to every chain dictionary. The Japanese
-# table is written in hiragana while its chain declares both kana blocks, so a katakana word was
-# classified as Japanese, missed by the dictionary, and passed through unchanged by the fallback
-# step without a diagnostic. The added rows are derived rather than authored: no reading from the
-# source changes, and a table without kana is emitted unchanged. An added optional reading does not
-# break consumers, so the compatibility floor is unchanged.
-# Revision 5 moves the shared engine package from cpp-pinyin 1.x to cpp-pinyin2 2.x. The
-# dictionary tree changed shape (each language gained dialect.json and format.txt), and the word
-# tables are no longer byte-identical, so the readings of a lyric can differ. The engine version
-# already moves the first three components to 2.0.0. This revision records the change in the
-# pipeline rather than leaving the fourth component to say nothing happened.
-PACKAGING_REVISION = 5
+#
+# This is the revision after the baseline reset (A82). Raising it changes PACKAGE_VERSION, and
+# therefore desc.version and the archive name, without a separate version constant to update.
+PACKAGING_REVISION = 1
 
 
 # The version that every package carries in the release that resets the numbering. This is a
-# one-off baseline rather than a new rule: after this release the fourth component advances as
-# usual, so a later rebuild of the same source resource becomes 1.0.0.1 and the compatibility floor
-# states a real interval again. Every package carries the same value because the release re-issues
-# all of them at once, which is also why compatVersion equals it: the interval is a single point
-# until the next release widens it from the bottom.
+# one-off baseline rather than a new rule: after the reset the compatibility floor stays at this
+# value, and the fourth component of PACKAGE_VERSION advances through PACKAGING_REVISION as usual.
+# Every package carries the same baseline value because the release re-issues all of them at once.
 #
 # This supersedes the arrangement in which wolf/g2p-pinyin took its version from the engine port.
 # The engine is still recorded, as cppPinyinRef in converted.json, so a dictionary can still be
 # traced back to the engine that produced it even though the version no longer says so.
 RELEASE_BASELINE = "1.0.0.0"
 
-# The next rebuild after the 1.0.0.0 release adds exports.languages to every converted G2P
-# declaration. It keeps the 1.0.0.0 compatibility floor but must not reuse the version whose
-# archives are already published with the old declaration shape.
-PACKAGE_VERSION = "1.0.0.1"
-
-
 def four_part(version: str, revision: int = None) -> str:
     parts = (version.split(".") + ["0", "0", "0"])[:3]
     return ".".join(parts + [str(PACKAGING_REVISION if revision is None else revision)])
+
+
+# The package version that this pipeline emits. It is derived from the release baseline and the
+# current packaging revision, so raising PACKAGING_REVISION alone changes desc.version and archive
+# names for every package produced here.
+PACKAGE_VERSION = four_part(RELEASE_BASELINE, PACKAGING_REVISION)
 
 
 def compat_floor(version: str) -> str:
     """Returns the oldest packaging revision that a consumer may target and still be served.
 
     Revisions differ in packaging, not in what a dependent binds to: the module ref and its
-    contract are unchanged, so a package built against revision 0 is still served by revision 3.
+    contract are unchanged, so a package built against revision 0 is still served by a later
+    revision.
     Declaring this interval prevents every dependent from requiring a rebuild each time the pipeline
     emits new output. The alternative, compatVersion equal to version, makes a single exact version
     the only acceptable target and turns every packaging change into a coordinated break.
